@@ -312,9 +312,25 @@ test('her corrections get the preference reminder, plain prompts do not', async 
 test('preferences section is capped and empty for a missing file', async () => {
   expect(prefsSection('')).toBe('')
   expect(prefsSection('- a')).toMatch(/my_answers/)
-  const big = prefsSection('x'.repeat(10000))
-  expect(big.length < 4600).toBe(true)
+  const big = prefsSection('x'.repeat(30000))
+  expect(big.length < 12600).toBe(true)
   expect(big).toMatch(/full file/)
+})
+
+test('preferences: the whole quick list is sent, the details below the line are not', async () => {
+  const quick = '# Prefs\n\n' + Array.from({ length: 80 }, (_, i) => `- preference number ${i} with enough words to be a real line of text`).join('\n')
+  expect(quick.length > 4000).toBe(true)
+  const out = prefsSection(`${quick}\n\n---\n\n## Entries\n\n- DETAIL-ONLY her words and the reason`)
+  expect(out).toContain('preference number 79')
+  expect(out).not.toContain('DETAIL-ONLY')
+  expect(out).toMatch(/Quick list only/)
+  // No details below the line: nothing to point at.
+  expect(prefsSection(`${quick}\n\n---\n`)).not.toMatch(/Quick list only/)
+  // No line of dashes: old behaviour, with the larger cap.
+  expect(prefsSection(quick)).toContain('preference number 79')
+  // A table separator or a dash inside a line is not the end of the quick list.
+  expect(prefsSection('- a --- b\n- c\n\n---\n\n- d')).toContain('- a --- b')
+  expect(prefsSection('- a --- b\n- c\n\n---\n\n- d')).not.toContain('- d')
 })
 
 test('permission prompts become an inbox notice with secrets redacted', async () => {
