@@ -328,13 +328,28 @@ const CORRECTION =
 /** True when her prompt looks like a correction or a standing preference. */
 export const looksLikeFeedback = (text: string) => text.length < 4000 && CORRECTION.test(text)
 
-const PREFS_MAX = 4000
+const PREFS_MAX = 12000
+/** A line of only dashes ends the quick list at the top of preferences.md. */
+const QUICK_END = /\n-{3,}[ \t]*\n/
 
-/** The system-prompt section for ~/.oliviaos/preferences.md, capped; '' when the file is missing or empty. */
+/**
+ * The system-prompt section for ~/.oliviaos/preferences.md; '' when the file is missing or empty.
+ * The file opens with a quick list (one line per preference) that ends at the first line of dashes. Sessions get
+ * the whole quick list and are told where the details are. A file with no such line is cut at PREFS_MAX characters.
+ * Before 0.11.2 the cut was at 4000 characters wherever that fell, so most preferences never reached a session.
+ */
 export function prefsSection(text: string): string {
   const t = text.trim()
   if (!t) return ''
-  const body = t.length > PREFS_MAX ? `${t.slice(0, PREFS_MAX)}\n\n[…cut; read the full file ~/.oliviaos/preferences.md]` : t
+  const end = QUICK_END.exec(t)
+  let body: string
+  if (end && end.index > 0 && end.index <= PREFS_MAX) {
+    const rest = t.slice(end.index + end[0].length).trim()
+    body = t.slice(0, end.index).trim() +
+      (rest ? '\n\n[Quick list only. Her words, the reason and how to apply each one: read the full file ~/.oliviaos/preferences.md before work a line here touches.]' : '')
+  } else {
+    body = t.length > PREFS_MAX ? `${t.slice(0, PREFS_MAX)}\n\n[…cut; read the full file ~/.oliviaos/preferences.md]` : t
+  }
   return `# Olivia's preferences (from ~/.oliviaos/preferences.md, loaded by oliviaos-guard)\n\n` +
     'Act on these and say so in one line; do not ask again. Her explicit answers (my_answers) and current ' +
     `instructions win over anything here.\n\n${body}`
