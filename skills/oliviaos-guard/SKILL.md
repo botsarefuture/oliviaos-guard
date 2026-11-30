@@ -11,6 +11,14 @@ the OliviaOS connector's `rules_get` and are in your system prompt.
 
 ## What it does
 
+- **Secrets (refused or masked):** a Bash command that prints a secret file or the
+  environment, and the Read tool on such a file, are refused: use names, sizes or hashes
+  (`cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`,
+  `docker inspect --format ...`). If a refusal is wrong, log why and rerun with
+  `OLIVIAOS_PRINT_SECRET=1`. A secret in the user's prompt arrives masked as
+  `[SECRET REMOVED BY GUARD: ...]`: never ask for it again; say it must be changed.
+- **Web roots (refused):** writing a dump or backup archive under a web root. Use
+  `/root/oliviaos-backups/` on the host.
 - **Hard stops (refused):** opening or writing `/var/lib/pve-cluster/*.db` over SSH;
   `pkill -f <pattern>` over SSH; daytime (08–23 Helsinki) `mongodump`/`pg_dump`/
   `mysqldump` on a prod host; rebooting a prod host.

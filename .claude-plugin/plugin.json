@@ -1,7 +1,7 @@
 {
   "name": "oliviaos-guard",
-  "version": "0.11.2",
-  "description": "Enforces the OliviaOS Rule: blocks HARD STOPS, auto-logs state changes to decisions.md, carries the rule into every subagent and session brief, sends permission prompts to the OliviaOS inbox and records classifier blocks.",
+  "version": "0.12.0",
+  "description": "Enforces the OliviaOS Rule: blocks HARD STOPS, auto-logs state changes to decisions.md, carries the rule into every subagent and session brief, sends permission prompts to the OliviaOS inbox, records classifier blocks, keeps secrets out of prompts and transcripts, and keeps dumps out of web roots.",
   "types": "./types/index.d.ts",
   "license": "MIT",
   "author": {
