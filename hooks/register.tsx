@@ -38,7 +38,8 @@ export const CARRY =
   'make irreversible things reversible then do them, ask only for irreversible+Live. ' +
   'Log state changes via `~/.oliviaos/scripts/log`. Use caveman voice. Follow model tiering. ' +
   'Consult a stronger model (advisor / Opus subagent) before decisions that matter. ' +
-  'Read `~/.oliviaos/preferences.md` and act on it; her explicit answers win.'
+  'Read `~/.oliviaos/preferences.md` and act on it; her explicit answers win. ' +
+  'Never print a secret value: names, sizes or hashes only. Never write a dump or backup under a web root.'
 
 const PROD = /\b(moso-prod|lc-main|lc-db|lc-email|ax41|xeon|prod)\b/i
 const SSH = /\bssh\b/
@@ -98,6 +99,114 @@ export function hardStop(rawCmd: string, hour: number): string | undefined {
 
   return undefined
 }
+
+// ---------- secrets and web roots ----------
+
+/** Files whose content is a secret. Reading the names, size or a hash is fine; printing the content is not. */
+const SECRET_FILE =
+  /(^|[\s'"=/])(\.env(\.(?!example|sample|template|dist)[\w-]+)?|[\w.-]*\.pem|[\w.-]*\.p12|[\w.-]*\.kdbx|id_(rsa|ed25519|ecdsa|dsa)[\w-]*|[\w.-]*_ed25519|[\w.-]*_rsa|secret_key\.txt|secrets?\.(ya?ml|json|pickle|txt)|credentials(\.json)?|\.netrc|\.pgpass|\.my\.cnf|[\w.-]*\.key|token)(?=$|[\s'";|&)])/i
+const SECRET_FILE_OK = /\.(pub|example|sample|template|dist|md)$/i
+const PRINTS = /(^|[;&|(`'"]\s*|\bsudo\s+(?:-\w+\s+)*|\bxargs\s+)(cat|head|tail|less|more|bat|strings|nl|tac|base64|xxd|od)\b/
+const PRINTS_ENV = /(^|[;&|(`'"]\s*|\bsudo\s+(?:-\w+\s+)*)(printenv|env)\s*($|[;&|)'"])|\bdocker\s+(compose\s+config|inspect\b(?![^;&|]*(--format|-f)\b))|\bkubectl\s+get\s+secrets?\b[^;&|]*-o\s*(yaml|json)|\bsystemctl\s+show\b[^;&|]*Environment|\bcat\s+\/proc\/\d+\/environ/
+/** A pipe stage that keeps values out of the output: names, counts, hashes, or a redaction. */
+const NAMES_ONLY =
+  /\|\s*(wc\b|shasum\b|sha(1|256|512)sum\b|md5(sum)?\b|cut\s+-d\s*['"]?=['"]?\s+-f\s*1\b|awk\s+-F\s*['"]?=['"]?\s+'\{\s*print\s+\$1\s*\}'|grep\s+-(c|l|q)\b|sed\s+(-E\s+|-r\s+)?['"]s[/|#][^'"]*=\.\*[^'"]*['"]|ssh-keygen\s+-l)|\bssh-keygen\s+-l(f)?\b|(^|[^0-9&>])>{1,2}\s*(?![&>])['"]?[^\s|;&'"]+/
+
+/**
+ * Returns a deny reason when a Bash command would print a secret's value into the
+ * transcript. Audit agents have done exactly that; every printed credential then had to be
+ * rotated. Copying, hashing, counting or listing names is allowed.
+ */
+export function printsSecret(rawCmd: string): string | undefined {
+  const cmd = commandPart(rawCmd)
+  if (/OLIVIAOS_PRINT_SECRET=1/.test(cmd)) return undefined
+  const how = 'Print names, sizes or hashes, never values: `cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`, `docker inspect --format ...`. To compare two secrets, compare their hashes. If the value itself is truly needed, log why with ~/.oliviaos/scripts/log, then rerun with `OLIVIAOS_PRINT_SECRET=1` in the command; that secret must then be rotated.'
+  for (const part of cmd.split(/&&|;|\n/)) {
+    if (NAMES_ONLY.test(part)) continue
+    if (PRINTS_ENV.test(part)) return `SECRET: this prints environment or container settings, which hold passwords and tokens, into the transcript. ${how}`
+    if (!PRINTS.test(part)) continue
+    const hit = part.split(/\s+/).map(w => w.replace(/^['"(]+|['");]+$/g, '')).find(w => SECRET_FILE.test(` ${w}`) && !SECRET_FILE_OK.test(w))
+    if (hit) return `SECRET: this prints the content of \`${hit.slice(-60)}\` into the transcript, where it stays for good. ${how}`
+  }
+  return undefined
+}
+
+/** True when the Read tool is pointed at a file whose content is a secret. */
+export function isSecretFile(path: string): boolean {
+  return SECRET_FILE.test(` ${path}`) && !SECRET_FILE_OK.test(path)
+}
+
+const WEB_ROOT = /(\/var\/www\/|\/srv\/www\/|\/public_html\/|\/htdocs\/|\/usr\/share\/nginx\/html\/|\/var\/lib\/docker\/volumes\/[^/\s]*(www|html|web|site)[^/\s]*\/)/i
+const DUMP_FILE = /[\w.@%+-]+\.(sql|dump|bak|bson|archive|sqlite3?|db|tar|tgz|zip|7z|gz|zst|xz)\b/i
+const DUMP_TOOL = /\b(mysqldump|mariadb-dump|pg_dump(all)?|mongodump|wp\s+db\s+export|sqlite3\b[^|;&]*\.(backup|dump))\b/
+
+/**
+ * Returns a deny reason when a command writes a database dump or backup archive under a
+ * web root. A dump made "before a task" in a site's own folder was public for 98 days
+ * and a second copy sat in another web root.
+ */
+export function dumpToWebRoot(rawCmd: string): string | undefined {
+  const cmd = commandPart(rawCmd)
+  const clean = (w: string) => w.replace(/^['"(]+|['");]+$/g, '')
+  const base = (w: string) => w.split('/').pop() ?? ''
+  for (const part of cmd.split(/&&|;|\n/)) {
+    if (!WEB_ROOT.test(part)) continue
+    const words = part.split(/\s+/).map(clean).filter(Boolean)
+    const dests: string[] = []
+    for (const m of part.matchAll(/(?:^|[^0-9&>])>{1,2}\s*(?![&>])['"]?([^\s'";|&]+)/g)) dests.push(m[1])
+    for (const m of part.matchAll(/(?:--out(?:put)?|--archive|--result-file|-o|-r|-\w*f)(?:=|\s+)['"]?([^\s'";|&]+)/g)) dests.push(m[1])
+    const copy = /\b(cp|mv|rsync|scp|install)\b/.exec(part)
+    if (copy) dests.push(words[words.length - 1])
+    const tee = words.indexOf('tee')
+    if (tee >= 0) dests.push(...words.slice(tee + 1).filter(w => !w.startsWith('-')))
+    const zip = words.indexOf('zip')
+    if (zip >= 0) dests.push(words.slice(zip + 1).find(w => !w.startsWith('-')) ?? '')
+    const carriesDump = DUMP_TOOL.test(part) || words.some(w => !WEB_ROOT.test(w) && DUMP_FILE.test(base(w)))
+    for (const d of dests) {
+      if (!WEB_ROOT.test(d.endsWith('/') ? d : `${d}/`) && !WEB_ROOT.test(d)) continue
+      if (DUMP_FILE.test(base(d)) || carriesDump)
+        return 'WEB ROOT: never write a database dump or backup archive under a web root. Anyone who guesses the name can download it (this happened: one stayed public for 98 days). Write it to /root/oliviaos-backups/ (mode 700) on the host, or stream it to the Mac. Moving a dump OUT of a web root is fine.'
+    }
+  }
+  return undefined
+}
+
+const PROMPT_SECRET: Array<[RegExp, string]> = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, 'private key'],
+  [/\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{16,}|sk-[A-Za-z0-9_-]{24,}|AKIA[0-9A-Z]{16}|oos_[A-Za-z0-9]{16,}|hk_[A-Za-z0-9]{16,})\b/g, 'access token'],
+  [/\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/g, 'bot token'],
+  [/\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{8,}\b/g, 'signed token'],
+  [/((?:authorization:\s*)?bearer\s+)[A-Za-z0-9._~+/=-]{20,}/gi, 'bearer token'],
+  [/(:\/\/[^:/@\s]+:)[^@\s/]{4,}(?=@)/g, 'password in a URL'],
+]
+const PROMPT_PASSWORD =
+  /((?:\b(?:the\s+)?(?:root\s+|admin\s+|db\s+|database\s+|wifi\s+|ssh\s+|sudo\s+)?(?:password|passwd|passphrase|pwd|salasana|tunnussana)\b(?:\s+(?:for|to|of)\s+[\w.@-]+)?\s*(?:is|on|=|:)\s*)|(?:\buse\s+(?:the\s+)?password\s+))(["'`]?)(?!\[|<|\*{3}|not\b|ei\b|the\b|in\b|still\b|on\b|same\b|wrong\b|changed\b|exposed\b|leaked\b|required\b|needed\b|missing\b|empty\b|unknown\b|set\b|stored\b|vaihdettu\b|sama\b)([^\s"'`]{6,})\2/gi
+
+/**
+ * Masks secret-looking values in a prompt before it reaches the model, and says how many.
+ * A typed secret stays in the transcript file for good. Conservative on purpose: known token shapes, key blocks and "password is X".
+ */
+export function maskPromptSecrets(text: string): { text: string; kinds: string[] } {
+  const kinds: string[] = []
+  let out = text
+  for (const [re, kind] of PROMPT_SECRET) {
+    out = out.replace(re, (m, pre) => {
+      kinds.push(kind)
+      return `${typeof pre === 'string' && m.startsWith(pre) && kind !== 'access token' ? pre : ''}[SECRET REMOVED BY GUARD: ${kind}]`
+    })
+  }
+  out = out.replace(PROMPT_PASSWORD, (m, pre, quote, value) => {
+    // A plain word after "password is" is usually talk about the password, not the password.
+    const looksLikeOne = Boolean(quote) || /\d/.test(value) || /[^A-Za-z0-9åäöÅÄÖ.,]/.test(value) || /[a-zåäö][A-ZÅÄÖ]/.test(value)
+    if (!looksLikeOne) return m
+    kinds.push('password')
+    return `${pre}[SECRET REMOVED BY GUARD: password]`
+  })
+  return { text: out, kinds }
+}
+
+export const SECRET_PROMPT_NOTE =
+  'OliviaOS guard: this prompt held what looked like a secret, and the guard removed it before you saw it. Do not ask her to send it again. Tell her in one line: it is now in the transcript on disk, so it must be changed; and where a secret goes instead (the password manager, or `scripts/set-secret.sh`, or she types it on the server herself). Then carry on with the rest of the request.'
 
 const REMOTE_CHANGE =
   /\b(systemctl\s+(restart|reload|stop|start|enable|disable|daemon-reload)|docker(\s+compose|-compose)?\s+(up|down|restart|rm|stop|run|pull)|qm\s+(set|resize|start|stop|shutdown|create|destroy|migrate|snapshot|rollback)|pct\s+(set|start|stop|create|destroy|snapshot|rollback)|rm\s|mv\s|sed\s+-i|tee\s|apt(-get)?\s+(install|remove|purge|upgrade)|useradd|userdel|usermod|chmod|chown|crontab|ufw|iptables|nft\s|zfs\s+(create|destroy|snapshot|rollback|set)|kill\s)/
@@ -571,6 +680,22 @@ export const register: Register = on => {
       if (to !== undefined) await update($, caveman, () => to)
     }
     const add: string[] = []
+    // 9: a secret typed into a prompt is masked before the model sees it.
+    if (hers && !e.command) {
+      const m = maskPromptSecrets(e.text)
+      if (m.kinds.length) {
+        e = { ...e, text: m.text }
+        add.push(SECRET_PROMPT_NOTE)
+        $.ui.toast(`OliviaOS guard: removed ${m.kinds.length} secret${m.kinds.length > 1 ? 's' : ''} from your prompt (${[...new Set(m.kinds)].join(', ')}). Change ${m.kinds.length > 1 ? 'them' : 'it'}: the text is still in the transcript file.`)
+        void record($, {
+          title: `[secret in prompt] ${[...new Set(m.kinds)].join(', ')}`,
+          what: `A prompt held ${m.kinds.length} secret-looking value(s): ${[...new Set(m.kinds)].join(', ')}. Masked before the model saw it.`,
+          cls: 'secret-in-prompt',
+          revert: 'nothing to revert; rotate the secret',
+          summary: 'oliviaos-guard masked a secret-looking value in a prompt. The value is not in this record. It is still in the transcript file on disk, so it should be rotated.',
+        }).catch(() => {})
+      }
+    }
     if (hers && !e.command && looksLikeFeedback(e.text)) add.push(PREFS_REMINDER)
     // No network here: the names come from the plugin's own store.
     if (!e.isMeta && !e.command) {
@@ -595,7 +720,7 @@ export const register: Register = on => {
   // 1 + 2: Bash guard and auto-log.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const cmd = e.command
-    const stop = hardStop(cmd, helsinkiHour())
+    const stop = hardStop(cmd, helsinkiHour()) ?? printsSecret(cmd) ?? dumpToWebRoot(cmd)
     if (stop) return refuse($, stop, cmd)
 
     const ran = await next(e)
@@ -623,6 +748,8 @@ export const register: Register = on => {
 
   // 3: carry the rule into subagent and session briefs.
   on('tool.call', async ($, e: any, next) => {
+    if (e.tool === 'Read' && typeof e.file_path === 'string' && isSecretFile(e.file_path))
+      return refuse($, 'SECRET: reading this file puts its content in the transcript for good. Use Bash for names, size or hash only: `cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`.', `Read ${e.file_path}`)
     if (typeof e.tool === 'string' && INFRA_GET.test(e.tool)) {
       const ran: any = await next(e)
       if (ran.deny === undefined && ran.isError !== true) {

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY } from './register'
+import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets } from './register'
 
 const DAY = 14
 const NIGHT = 2
@@ -343,4 +343,83 @@ test('permission prompts become an inbox notice with secrets redacted', async ()
   expect(n.default_action.length > 0).toBe(true)
   expect(n.project).toBe('olivia-os')
   expect(callLine('Read', { file_path: '/x/y' })).toBe('Read: /x/y')
+})
+
+test('printing a secret is denied; names, hashes and copies pass', async () => {
+  expect(printsSecret(`ssh web1 'sudo -n cat /etc/cloudflared/token'`)).toMatch(/SECRET/)
+  expect(printsSecret('cat .env')).toMatch(/SECRET/)
+  expect(printsSecret('cat /opt/app/.env | head -5')).toMatch(/SECRET/)
+  expect(printsSecret(`ssh h 'sudo cat /root/.ssh/id_ed25519'`)).toMatch(/SECRET/)
+  expect(printsSecret('head -3 ~/.ssh/deploy_ed25519')).toMatch(/SECRET/)
+  expect(printsSecret(`ssh h 'cat /var/www/auth/secret_key.txt'`)).toMatch(/SECRET/)
+  expect(printsSecret(`ssh h 'printenv'`)).toMatch(/environment/)
+  expect(printsSecret(`ssh h 'sudo -n env'`)).toMatch(/environment/)
+  expect(printsSecret(`ssh h 'docker inspect app-1'`)).toMatch(/environment/)
+  expect(printsSecret(`ssh h 'docker compose config'`)).toMatch(/environment/)
+  // allowed
+  expect(printsSecret('cat .env.example')).toBe(undefined)
+  expect(printsSecret('cat ~/.ssh/id_ed25519.pub')).toBe(undefined)
+  expect(printsSecret('cut -d= -f1 .env')).toBe(undefined)
+  expect(printsSecret('cat .env | cut -d= -f1')).toBe(undefined)
+  expect(printsSecret(`cat .env | sed -E 's/=.*/=<redacted>/'`)).toBe(undefined)
+  expect(printsSecret('cat /etc/cloudflared/token | wc -c')).toBe(undefined)
+  expect(printsSecret('cat /etc/cloudflared/token | shasum -a 256')).toBe(undefined)
+  expect(printsSecret('ssh-keygen -lf ~/.ssh/id_ed25519')).toBe(undefined)
+  expect(printsSecret(`ssh h 'docker inspect -f "{{.State.Status}}" app'`)).toBe(undefined)
+  expect(printsSecret(`ssh h 'docker inspect app > /root/evidence/inspect.json'`)).toBe(undefined)
+  expect(printsSecret('cp -p .env ~/.oliviaos/backups/env.bak')).toBe(undefined)
+  expect(printsSecret('env FOO=1 npm test')).toBe(undefined)
+  expect(printsSecret('cat README.md && head -1 register.tsv && tail -5 META.txt')).toBe(undefined)
+  expect(printsSecret('cat docs/token-rotation.md')).toBe(undefined)
+  expect(printsSecret('cat SHA256SUMS')).toBe(undefined)
+  expect(printsSecret('git commit -m "never cat .env again"')).toBe(undefined)
+  expect(printsSecret('OLIVIAOS_PRINT_SECRET=1 cat .env')).toBe(undefined)
+  expect(isSecretFile('/Users/x/project/.env')).toBe(true)
+  expect(isSecretFile('/Users/x/.ssh/id_ed25519')).toBe(true)
+  expect(isSecretFile('/Users/x/.ssh/id_ed25519.pub')).toBe(false)
+  expect(isSecretFile('/Users/x/project/.env.example')).toBe(false)
+  expect(isSecretFile('/Users/x/project/src/token.ts')).toBe(false)
+  expect(isSecretFile('/Users/x/project/README.md')).toBe(false)
+})
+
+test('a dump or backup never lands under a web root; moving one out is fine', async () => {
+  expect(dumpToWebRoot(`ssh web1 'mysqldump wp > /var/www/site-wp/backups/before-task.sql'`)).toMatch(/WEB ROOT/)
+  expect(dumpToWebRoot(`ssh web1 'wp db export /var/www/site/backups/x.sql'`)).toBe(undefined) // no redirect or flag: not caught, known gap
+  expect(dumpToWebRoot(`ssh h 'mongodump --archive=/var/www/site/db.archive'`)).toMatch(/WEB ROOT/)
+  expect(dumpToWebRoot(`ssh h 'cp /root/db.sql /var/www/site/'`)).toMatch(/WEB ROOT/)
+  expect(dumpToWebRoot(`ssh h 'tar -czf /var/www/html/site-backup.tar.gz /etc'`)).toMatch(/WEB ROOT/)
+  expect(dumpToWebRoot(`ssh h 'mv /var/www/site/backups/x.sql /root/evidence/'`)).toBe(undefined)
+  expect(dumpToWebRoot(`ssh h 'ls -la /var/www/site/backups/x.sql'`)).toBe(undefined)
+  expect(dumpToWebRoot(`ssh h 'shasum -a 256 /var/www/site/backups/x.sql'`)).toBe(undefined)
+  expect(dumpToWebRoot(`ssh h 'mysqldump wp > /root/oliviaos-backups/wp.sql'`)).toBe(undefined)
+  expect(dumpToWebRoot(`ssh h 'cp index.html /var/www/site/'`)).toBe(undefined)
+  expect(dumpToWebRoot(`rsync -a dist/ h:/var/www/site/`)).toBe(undefined)
+})
+
+test('a secret typed into a prompt is masked; talk about secrets is not', async () => {
+  const tok = 'ghp_' + 'a1B2c3D4e5'.repeat(4)
+  let m = maskPromptSecrets(`use this ${tok} to push`)
+  expect(m.text).not.toContain(tok)
+  expect(m.kinds).toEqual(['access token'])
+  m = maskPromptSecrets('the root password is Kissa123! ok?')
+  expect(m.text).not.toContain('Kissa123!')
+  expect(m.text).toContain('password is')
+  m = maskPromptSecrets('salasana on hunter2secret')
+  expect(m.text).not.toContain('hunter2secret')
+  m = maskPromptSecrets('mongodb://admin:S3cretPw9@10.0.0.5:27017/db')
+  expect(m.text).not.toContain('S3cretPw9')
+  expect(m.text).toContain('admin:')
+  m = maskPromptSecrets('-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----')
+  expect(m.text).not.toContain('abc')
+  m = maskPromptSecrets('123456789:AAE' + 'x'.repeat(32))
+  expect(m.kinds).toEqual(['bot token'])
+  for (const plain of [
+    'the password is exposed in transcripts, rotate it',
+    'password: please rotate',
+    'what is the password policy?',
+    'salasana on vaihdettu eilen',
+    'commit 6158cb1f4a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d broke it',
+    'sha256 0205fe7c3ac40fc0e949252440b49bf1f50e69205cc602c4f4430246a6678027',
+    'ssh agent-moso-prod and check /etc/cloudflared/token exists',
+  ]) expect(maskPromptSecrets(plain).kinds).toEqual([])
 })

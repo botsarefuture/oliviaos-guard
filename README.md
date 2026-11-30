@@ -3,6 +3,11 @@
 Turns the OliviaOS Rule (`~/.oliviaos/RULES.md`) from text into hooks, so no session has to remember it.
 
 - **HARD STOPS denied**: live `/var/lib/pve-cluster/` access, `pkill -f` over SSH, daytime DB dumps on prod (08–23 Helsinki), prod reboots without `OLIVIAOS_HARD_RESTART=1`.
+- **Secrets stay out of transcripts** (since 0.12.0):
+  - A prompt from the user that holds a secret-looking value (a known token shape, a private key block, a password in a URL, or "password is X" where X looks like a password) reaches the model with the value masked, plus a note to tell her it must be changed. The value itself is still in the transcript file on disk, which is why it must be changed.
+  - A Bash command that would print a secret file's content (`cat .env`, a private key, a token file), or the environment (`printenv`, `docker inspect` without `--format`, `docker compose config`), is refused. Names, sizes, hashes, redacted output, copies and redirects to a file pass. `OLIVIAOS_PRINT_SECRET=1` in the command lets one through after the reason is logged.
+  - The Read tool is refused on such files.
+- **No dump under a web root** (since 0.12.0): a command that writes a database dump or a backup archive under `/var/www`, `public_html`, `htdocs` or the nginx html folder is refused. Moving one out is allowed. Known gap: a tool that takes the path as a bare argument (`wp db export PATH`) is not caught.
 - **Auto-log**: successful state-changing Bash commands (remote systemctl/docker/qm/rm…, git push, rsync, scp, deploys) go to `~/.oliviaos/decisions.md` via `~/.oliviaos/scripts/log`, class `auto-logged`, secrets redacted.
 - **Carry-forward**: every `Agent` and `start_session` brief gets the OliviaOS rule + caveman + model-tiering line if missing.
 - **Model tiering**: subagents and new sessions started without a model get Haiku for read-only work, Sonnet by default; architecture, security/auth, planning and hard debugging keep the session's model. A model that is set is never changed.
