@@ -1,0 +1,7 @@
+# Only human-only paths are listed (DEV-STANDARD §2). Everything else auto-merges
+# after required checks. Turn on "Require review from Code Owners" in the ruleset.
+/.github/            @botsarefuture
+/.claude/            @botsarefuture
+# The hooks decide what every Claude session may do: permission logic, human-only.
+/hooks/              @botsarefuture
+/.claude-plugin/     @botsarefuture
