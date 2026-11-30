@@ -19,7 +19,7 @@ jobs:
         run: |
           required=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$BASE" \
             --jq 'map(select(.type == "required_status_checks")) | length')
-          if [ "$required" -lt 1 ]; then
+          if [ "${required:-0}" -lt 1 ]; then
             echo "::warning::No required status checks on $BASE; not enabling auto-merge."
             exit 0
           fi
