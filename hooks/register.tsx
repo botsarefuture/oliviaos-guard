@@ -384,12 +384,17 @@ function fileOperands(tool: string, args: string[]): string[] {
   return programFirst && !given ? operands.slice(1) : operands
 }
 
+/** Files made of KEY=value lines. In a key or netrc file a line without `=` would print whole. */
+const KEY_VALUE_FILE = /\.env(rc)?([.*?][\w-]*)*~?$|[\w.-]\.env$|\.aws\/credentials$|\.npmrc$/i
+
 /** True when this command lets only names, counts, hashes or redacted text through (or prints nothing). */
-function namesOnly(words: string[]): boolean {
+function namesOnly(words: string[], secrets: string[] = []): boolean {
   const [head = '', ...args] = words
   const tool = base(head)
   if (/^(wc|shasum|sha(1|256|512)sum|md5(sum)?)$/.test(tool)) return true
   const { flags, values, operands } = parseArgs(tool, args)
+  const inPlace = tool === 'sed' && flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))
+  if (/^(cut|sed|[gm]?awk)$/.test(tool) && !inPlace && !secrets.every(f => KEY_VALUE_FILE.test(f))) return false
   if (tool === 'cut') return !flags.some(f => /^--(complement|output-delimiter)/.test(f)) && (values.d === '=' || flags.includes('-d=')) && (values.f === '1' || flags.includes('-f1'))
   if (/awk$/.test(tool)) return flags.every(f => f.startsWith('-F')) && !operands.slice(1).some(o => /^\w+=/.test(o)) && (values.F === '=' || flags.includes('-F=')) && /^\{\s*print\s+\$1\s*\}$/.test(operands[0] ?? '')
   if (/^([ef]?grep|rg)$/.test(tool)) {
@@ -555,13 +560,14 @@ function leak(source: Cmd, after: Cmd[], what: Found): Found | undefined {
     const stage = stages[i] as Cmd
     const words = unwrap(stage.words).words
     if (i > 0 && words.length) {
-      if (namesOnly(words)) return undefined
+      if (namesOnly(words, what.kind === 'file' ? [what.file] : [])) return undefined
       if (NETWORK.has(base(words[0] ?? ''))) return { kind: 'send', file: what.kind === 'file' ? what.file : 'the environment' }
     }
     // A secret file's text may only land where it is still treated as a secret.
     const safe = (f: string) => f === '/dev/null' || (!isExposed(f) && (what.kind !== 'file' || BACKUP_DIR.test(f) || isSecretFile(f)))
     if (i > 0 && base(words[0] ?? '') === 'tee' && words.slice(1).some(a => !a.startsWith('-') && (SCREEN.test(a) || !safe(a)))) return what
     const file = stage.outputs[stage.outputs.length - 1]
+    if (file && /^\/dev\/(tcp|udp)\//.test(file)) return { kind: 'send', file: what.kind === 'file' ? what.file : 'the environment' }
     if (file) return !SCREEN.test(file) && safe(file) ? undefined : what
   }
   return what
@@ -624,7 +630,7 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
       const files = [...read, ...cmd.inputs, ...(echoes ? [] : names), ...(argsFile ? [argsFile] : [])]
       const env = files.find(f => ENV_FILE.test(f))
       const file = env ?? files.find(isSecretFile)
-      if (!file || namesOnly(words)) continue
+      if (!file || namesOnly(words, env ? [] : files.filter(isSecretFile))) continue
       // `sort -o FILE` writes there instead of to the screen.
       const into = tool === 'sort' ? parseArgs(tool, words.slice(1)).values.o : undefined
       const hit = leak(into ? { ...cmd, outputs: [into] } : cmd, after, env ? { kind: 'env' } : { kind: 'file', file })
@@ -644,7 +650,7 @@ export function printsSecret(rawCmd: string): string | undefined {
   // Not commandPart here: `--body "$(cat .env)"` looks like a message and still runs.
   const found = findLeak(shellParse(rawCmd), [])
   if (!found) return undefined
-  const how = 'Use `.env.example` for the key names, or the infra map (infra_get) for which secret lives where. Print names, sizes or hashes, never values: `cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`, `docker inspect --format ...`. To compare two secrets, compare their hashes. A backup copy goes under ~/.oliviaos/backups/ or /root/oliviaos-backups/. To copy into another folder keep the file name and end the target with `/`. If the step truly needs the value, log why with ~/.oliviaos/scripts/log, then rerun with `OLIVIAOS_PRINT_SECRET=1` in the command; a secret that was printed or sent elsewhere must then be rotated.'
+  const how = 'Use `.env.example` for the key names, or the infra map (infra_get) for which secret lives where. Print names, sizes or hashes, never values: `cut -d= -f1 .env`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`, `docker inspect --format ...`. To compare two secrets, compare their hashes. A backup copy goes under ~/.oliviaos/backups/ or /root/oliviaos-backups/. To copy into another folder keep the file name and end the target with `/`. If the step truly needs the value, log why with ~/.oliviaos/scripts/log, then rerun with `OLIVIAOS_PRINT_SECRET=1` in the command; a secret that was printed or sent elsewhere must then be rotated.'
   if (found.kind === 'env') return `SECRET: this prints environment or container settings, which hold passwords and tokens, into the transcript. ${how}`
   const name = found.file.slice(-60)
   if (found.kind === 'send') return `SECRET: this sends \`${name}\` over the network. ${how}`
