@@ -8,7 +8,7 @@ hooks. **This repository is public**: no secrets, host names, addresses or priva
 infrastructure details in code, tests, comments, commits or PR text.
 
 - **Risk tier:** T1 (runs inside Olivia's own sessions). Changes to what the hooks
-  block, allow or send are permission logic: human-only (see CODEOWNERS).
+  block, allow or send are permission logic: human-only (DEV-STANDARD §2; no auto-merge).
 - **Build:** none. Claude Code loads `hooks/register.tsx` directly.
 - **Test:** `claude plugin test .` and `claude plugin validate .` (must pass before pushing)
 - **Lint / types:** no separate step. `claude plugin validate .` prints type warnings; do not add new ones.
@@ -29,5 +29,5 @@ Rules:
 6. After opening a PR: push, run `~/.oliviaos/scripts/agent-review` (fresh independent reviewer on the
    subscription, posts the `agent-review` status), fix BLOCK findings and rerun after every push.
    Then enable auto-merge: `gh pr merge --auto --squash`. GitHub merges once required checks
-   (`tests`, `secrets`, `dependency-review`, `agent-review`) pass. PRs touching CODEOWNERS paths wait for a human; do not try to avoid them.
+   (`tests`, `secrets`, `dependency-review`, `agent-review`) pass. PRs touching human-only paths wait for Olivia (no auto-merge); do not try to avoid them.
 7. Merged and broken → revert first (`git revert`, new PR), debug second.
