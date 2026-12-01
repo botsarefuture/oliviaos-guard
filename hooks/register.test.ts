@@ -594,3 +594,17 @@ test('PR review 2: double parentheses hide nothing; declare -p, more printers, s
   for (const f of ['/Users/x/p/.npmrc.md', '/Users/x/p/config', '/Users/x/p/src/env.ts'])
     expect(isSecretFile(f)).toBe(false)
 })
+
+test('PR review 3: nothing desyncs the parser through $-quotes, shifts or heredoc bodies', async () => {
+  expect(denied([
+    "echo $'\\''; cat .env; echo $'\\''", "echo \"$(echo $'\\''; cat .env)\"", 'echo "$(echo "\\""; cat .env)"', "cat $'\\x2eenv'",
+    'echo $[1<<EOF]\ncat .env\nEOF', 'echo ${x:0:1<<EOF}\ncat .env\nEOF', 'let a=1<<EOF\ncat .env\nEOF', '[[ 1<<EOF ]]\ncat .env\nEOF',
+    'cat <<EOF\n$(cat .env; (:))\nEOF', 'cat <<EOF\n$( (cat .env) )\nEOF', "xargs cat <<'EOF'\n.env\nEOF",
+    "bash -c -- 'cat .env'", "mksh -c 'cat .env'", "ash <<'EOF'\ncat .env\nEOF", "sed -i --debug 's/a/b/' .env",
+  ])).toEqual([])
+  expect(allowed([
+    "echo $'it\\'s fine'; ls", 'echo ${HOME:-x} $[1+1]', "cat > n.md <<EOF\nuse \"cat .env\" never\nEOF", "tee -a n.md <<'EOF'\ncat .env\nEOF",
+    "ssh h 'sudo tee /etc/x' <<'EOF'\ncat .env\nEOF", "xargs echo <<'EOF'\nhello\nEOF",
+  ])).toEqual([])
+  expect(() => printsSecret(`echo ${'$('.repeat(300)}`)).not.toThrow()
+})

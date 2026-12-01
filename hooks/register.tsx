@@ -105,6 +105,16 @@ export function hardStop(rawCmd: string, hour: number): string | undefined {
 /** One simple command: its words, the files it reads with `<` and the files its stdout goes to. */
 export type Cmd = { words: string[]; inputs: string[]; outputs: string[] }
 
+/** Where the quote opened at i closes (the end of the text when it never does). */
+function closingQuote(src: string, i: number): number {
+  const q = src.charAt(i)
+  // Only a plain '...' has no escapes.
+  const escapes = q === '"' || src.charAt(i - 1) === '$'
+  let j = i + 1
+  while (j < src.length && src[j] !== q) j += escapes && src[j] === '\\' ? 2 : 1
+  return Math.min(j, src.length)
+}
+
 /**
  * Splits a command line into pipelines of simple commands. Not a full shell: quotes, escapes, pipes,
  * lists, redirects, comments and `$(...)` are enough to tell what is run on which file.
@@ -163,7 +173,7 @@ export function shellParse(src: string): Cmd[][] {
       let depth = 0
       let cases = 0
       for (; j < src.length; j++) {
-        const q = src[j] === "'" || src[j] === '"' ? src.indexOf(src.charAt(j), j + 1) : -1
+        const q = src[j] === "'" || src[j] === '"' ? closingQuote(src, j) : -1
         const keyword = /\W/.test(src.charAt(j - 1)) ? /^(case|esac)(?!\w)/.exec(src.slice(j, j + 5))?.[1] : undefined
         // `$((1<<n))` is arithmetic, not a heredoc.
         const doc = src.startsWith('<<', j) && src[i + 2] !== '(' ? /^<<-?[ \t]*\\?['"]?([A-Za-z_]\w*)['"]?[^\n]*\n(?:[\s\S]*?\n)??\t*\1(?=\n|$)/.exec(src.slice(j)) : null
@@ -186,7 +196,16 @@ export function shellParse(src: string): Cmd[][] {
   for (let i = 0; i < src.length; i++) {
     const c = src.charAt(i)
     const n = src.charAt(i + 1)
-    if (c === '$' && (n === "'" || n === '"')) continue
+    if (c === '$' && n === '"') continue
+    if (c === '$' && n === "'") {
+      const j = closingQuote(src, i + 1)
+      word += src.slice(i + 2, j).replace(/\\(?:x([0-9a-fA-F]{1,2})|([\s\S]))/g, (_all, hex, other) => (hex ? String.fromCharCode(parseInt(hex, 16)) : other))
+      has = true
+      i = j
+      continue
+    }
+    // `<<` inside `$[...]` or `${...}` is a shift, not a heredoc.
+    if (c === '$' && (n === '[' || n === '{')) arithmetic = Math.max(arithmetic, src.indexOf(n === '[' ? ']' : '}', i + 2))
     if (c === "'") {
       const j = src.indexOf("'", i + 1)
       const end = j < 0 ? src.length : j
@@ -247,12 +266,28 @@ export function shellParse(src: string): Cmd[][] {
   }
   endPipe()
   for (const s of subs) out.push(...shellParse(s))
-  // A body is data unless a shell reads it. In an unquoted one the `$(...)` parts still run.
+  // A body is data only when a known data reader takes it; otherwise it is read as commands, so a wrong
+  // guess about `<<` never hides one. In an unquoted body the `$(...)` parts still run.
   for (const { body, quoted, owner } of bodies) {
-    if (owner.some(c => feedsShell(c.words))) out.push(...shellParse(body))
-    else if (!quoted) for (const run of body.match(/\$\([^()]*\)|`[^`]*`/g) ?? []) out.push(...shellParse(run))
+    // `xargs cat <<EOF` gets its file names from the body.
+    for (const c of owner) if (unwrap(c.words).xargs) c.words.push(...body.split(/\s+/).filter(Boolean))
+    if (owner.some(c => feedsShell(c.words)) || !owner.length || !owner.every(c => readsData(c.words))) out.push(...shellParse(body))
+    else if (!quoted) out.push(...shellParse(`: "${body.replace(/"/g, '\\"')}"`))
   }
   return out
+}
+
+const DATA_READERS = /^(cat|tee|git|gh|python3?|node|ruby|perl|php|jq|yq|sed|awk|grep|wc|mysql|psql|sqlite3|patch|curl|xargs|dd|sort|head|tail|ssh-keygen)$/
+
+/** True when the command takes its standard input as data. */
+function readsData(words: string[]): boolean {
+  const [head = '', ...args] = unwrap(words).words
+  const tool = base(head)
+  if (tool === 'ssh' || /^(docker|podman|pct|kubectl)$/.test(tool)) {
+    const inner = nested(unwrap(words).words)
+    return Boolean(inner?.every(p => p.every(c => readsData(c.words))))
+  }
+  return DATA_READERS.test(tool) && !args.includes('<<')
 }
 
 /** True when the command runs what it is fed: a shell, or ssh to a shell. */
@@ -261,13 +296,13 @@ function feedsShell(words: string[]): boolean {
   const tool = base(head)
   if (!head) return words.some(w => base(w) === 'sudo') && words.some(w => /^(-[A-Za-z]*[si]|--(shell|login))$/.test(w))
   if (tool === 'su') return !args.includes('-c')
-  if (/^(ba|z|da|k)?sh$/.test(tool)) return !args.some(a => /^-[a-z]*c$/.test(a))
+  if (SHELL.test(tool)) return !args.some(a => /^-[a-z]*c$/.test(a))
   if (tool === 'ssh') {
     let i = 0
     while (args[i]?.startsWith('-')) i += takesNext(args[i] ?? '', VALUE_FLAGS.ssh?.short) ? 2 : 1
     return args.length <= i + 1 || feedsShell(args.slice(i + 1).join(' ').split(/\s+/))
   }
-  if (/^(docker|podman|pct|kubectl)$/.test(tool) && args.includes('exec')) return args.some(a => /^(ba|z|da|k)?sh$/.test(base(a)))
+  if (/^(docker|podman|pct|kubectl)$/.test(tool) && args.includes('exec')) return args.some(a => SHELL.test(base(a)))
   return false
 }
 
@@ -307,6 +342,7 @@ const VALUE_FLAGS: Record<string, { short: string; long?: RegExp }> = {
 }
 
 const base = (w: string) => w.split('/').pop() ?? w
+const SHELL = /^(ba|z|da|k|a|mk|tc|c)?sh$/
 
 /** In a cluster such as -iu the last letter is the one that takes the next word. */
 const takesNext = (flag: string, short = '') =>
@@ -370,7 +406,7 @@ function namesOnly(words: string[]): boolean {
   if (tool === 'sed') {
     const scripts = flags.filter(f => /^-[A-Za-z]*e|^--expression/.test(f)).length
     // `&` and `\1` would put the value back.
-    if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !('f' in values) && !args.some(a => /\/dev\/(stdout|stderr|tty|fd)|\/proc\/|(^|[;{}\/\d$])\s*[wW]\s+\S/.test(a))
+    if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !('f' in values) && !flags.includes('--debug') && !args.some(a => /\/dev\/(stdout|stderr|tty|fd)|\/proc\/|(^|[;{}\/\d$])\s*[wW]\s+\S/.test(a))
     return (!('f' in values) && !flags.some(f => f.startsWith('--file')) && scripts < 2 && /^s([/|#])=\.\*\$?\1(?:(?!\1)[^&\\])*\1[gp]*$/.test(values.e ?? operands[0] ?? ''))
   }
   if (tool === 'ssh-keygen') return hasFlag(flags, 'l')
@@ -421,9 +457,9 @@ function nested(words: string[]): Cmd[][] | undefined {
     const remote = args.slice(args[from] === '--' ? from + 1 : from)
     return remote.length ? shellParse(remote.join(' ')) : undefined
   }
-  if (/^(ba|z|da|k)?sh$|^su$/.test(tool)) {
+  if (SHELL.test(tool) || tool === 'su') {
     const i = args.findIndex(a => /^-[a-z]*c$/.test(a))
-    return i >= 0 ? shellParse(args[i + 1] ?? '') : undefined
+    return i >= 0 ? shellParse(args[args[i + 1] === '--' ? i + 2 : i + 1] ?? '') : undefined
   }
   if (tool === 'eval') return shellParse(args.join(' '))
   const argv = (from: number): Cmd[][] | undefined => (from > 0 && args.length > from ? [[{ words: args.slice(from), inputs: [], outputs: [] }]] : undefined)
