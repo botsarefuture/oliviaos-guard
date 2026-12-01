@@ -534,3 +534,21 @@ test('agent-review findings: attached flags, loops, wrappers, uploads, shared te
     `git commit -m "$(cat <<'EOF'\nfix: never cat .env (see notes)\nEOF\n)"`, "cat > docs.md <<'EOF'\nnever run cat .env\nEOF",
   ])).toEqual([])
 })
+
+test('second agent-review: message flags, heredocs, screen redirects, tee and look-alike safe forms', async () => {
+  expect(denied([
+    'gh issue create --body "$(cat .env)"', 'gh issue create --title "$(cat .env)"', 'gh api x -f body="$(cat .env)"', 'echo -m "$(cat .env)"',
+    "bash <<'EOF'\ncat .env\nEOF", 'ssh h <<EOF\ncat /opt/.env\nEOF', 'cat > x <<EOF\n$(cat .env)\nEOF', "cat > a <<'EOF'\ntext\nEOF\ncat .env",
+    'echo "$(echo \\); cat .env)"', 'echo "$(case x in x) cat .env;; esac)"',
+    'cat .env >&2 | wc -l', 'cat .env >/dev/stderr | wc -l', 'cat .env | tee /dev/stderr | wc -l', 'cat .env | tee /tmp/x >/dev/null',
+    'rg -L PASS .env', "sed -f /dev/null 's/=.*//' .env", "sed -i '' 'w /dev/stdout' .env", 'cut -d= -f1 --complement .env', "awk -F= '{print $1}' FS=@ .env",
+    'cp --target-directory=/tmp .env', 'mv --target-directory /tmp .env', 'cp .env /var/www/html/', 'printenv DATABASE_URL', 'printenv DB_PASS',
+    'printenv SSH_KEY', 'curl file://$PWD/.env', 'git cat-file -p HEAD:.env', "env -S 'cat .env'", 'kubectl exec pod cat /app/.env',
+    "docker inspect -f '{{.Config.Env}}' app",
+  ])).toEqual([])
+  expect(allowed([
+    'git commit -m "never cat .env again"', 'gh pr create --title "refuse cat .env" --body "so cat .env is refused"',
+    "cat > .env.example <<'EOF'\nKEY=\nEOF", 'cat .env | tee .env.bak >/dev/null', 'cp --target-directory=../wt .env', 'printenv PATH',
+    "docker inspect -f '{{.State.Status}}' app", 'kubectl exec -n web pod -- ls', 'grep -L KEY .env', 'echo oops >&2',
+  ])).toEqual([])
+})
