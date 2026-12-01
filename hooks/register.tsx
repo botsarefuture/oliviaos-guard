@@ -145,7 +145,9 @@ export function shellParse(src: string): Cmd[][] {
     } else {
       let depth = 0
       for (; j < src.length; j++) {
-        if (src[j] === '(') depth++
+        const q = src[j] === "'" || src[j] === '"' ? src.indexOf(src.charAt(j), j + 1) : -1
+        if (q > 0) j = q
+        else if (src[j] === '(') depth++
         else if (src[j] === ')' && --depth === 0) break
       }
       subs.push(src.slice(i + 2, j))
@@ -225,8 +227,8 @@ const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?
 const BACKUP_DIR = /(\.oliviaos\/backups|(^|[/:])oliviaos-backups)(\/|$)/
 /** A private key stays on its host. */
 const PRIVATE_KEY = /(^|[/:])(id_[^/]*|[^/]*\.(pem|p12|key)|[^/]*_(ed25519|rsa))$/i
-/** Folders every user on a host can reach. */
-const SHARED_TEMP = /^(\/private)?(\/var)?\/tmp\/?$|^\/dev\/shm\/?$/
+/** Folders every user on a host can reach, and files lying directly in them. */
+const SHARED_TEMP = /^((\/private)?(\/var)?\/tmp|\/dev\/shm)(\/[^/]*)?$/
 const SCREEN = /^\/dev\/(stdout|stderr|tty|fd\/\d+)$/
 const PRINTERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'batcat', 'strings', 'nl', 'tac', 'base64', 'xxd', 'od', 'hexdump',
   'tee', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'gawk', 'mawk', 'cut', 'sort', 'uniq', 'rev', 'fold', 'column', 'paste', 'comm', 'diff', 'jq', 'yq', 'tr'])
@@ -239,7 +241,7 @@ const VALUE_FLAGS: Record<string, { short: string; long?: RegExp }> = {
   sed: { short: 'efl' }, awk: { short: 'Fvf' }, jq: { short: 'fL' }, head: { short: 'nc' }, tail: { short: 'nc' }, cut: { short: 'dfcb' },
   scp: { short: 'cFiJloPSX' }, rsync: { short: 'efBT', long: /^--(exclude|include|exclude-from|include-from|files-from|filter|rsh|rsync-path)$/ },
   install: { short: 'mog' }, cp: { short: 't' }, mv: { short: 't' }, ln: { short: 't' },
-  sort: { short: 'okStT' }, ssh: { short: 'bcDEeFIiJLlmOoPpRSWwB' }, sudo: { short: 'ugCDprtThU' }, xargs: { short: 'InPLdEs' }, nice: { short: 'n' }, timeout: { short: 'sk' },
+  sort: { short: 'okStT' }, runuser: { short: 'ugG' }, ssh: { short: 'bcDEeFIiJLlmOoPpRSWwB' }, sudo: { short: 'ugCDprtThU' }, xargs: { short: 'InPLdEs' }, nice: { short: 'n' }, timeout: { short: 'sk' },
 }
 
 const base = (w: string) => w.split('/').pop() ?? w
@@ -261,8 +263,12 @@ function parseArgs(tool: string, args: string[]) {
     if (rest || !a.startsWith('-') || a === '-') operands.push(a)
     else if (a === '--') rest = true
     else {
-      flags.push(a)
-      if (a.startsWith('--') ? spec?.long?.test(a) : takesNext(a, spec?.short)) values[a.startsWith('--') ? a : a.slice(-1)] = args[++i] ?? ''
+      // `-ePATTERN`: the first value letter takes the rest of the word.
+      const at = a.startsWith('--') ? -1 : [...a].findIndex((l, k) => k > 0 && spec?.short.includes(l))
+      const attached = at > 0 && at < a.length - 1 && /^-[A-Za-z]*$/.test(a.slice(0, at))
+      flags.push(attached ? a.slice(0, at + 1) : a)
+      if (attached) values[a.charAt(at)] = a.slice(at + 1)
+      else if (a.startsWith('--') ? spec?.long?.test(a) : takesNext(a, spec?.short)) values[a.startsWith('--') ? a : a.slice(-1)] = args[++i] ?? ''
     }
   }
   return { flags, values, operands }
@@ -293,11 +299,17 @@ function namesOnly(words: string[]): boolean {
     // One pattern only (a second one could print values), and the files named: piped text may be anything.
     const patterns = flags.filter(f => /^-[A-Za-z]*e|^--regexp/.test(f)).length
     const files = operands.slice(patterns ? 0 : 1)
-    const keys = hasFlag(flags, 'o') && patterns < 2 && /^\^(\[\^=\]|\[[A-Z_a-z0-9-]*_[A-Z_a-z0-9-]*\])[*+]$/.test(values.e ?? operands[0] ?? '') &&
+    const keyChars = /^\^(\[\^=\]|\[(A-Z|a-z|0-9|_)*_(A-Z|a-z|0-9|_)*\])[*+]$/
+    const keys = hasFlag(flags, 'o') && patterns < 2 && !('f' in values) && keyChars.test(values.e ?? operands[0] ?? '') &&
       files.length > 0 && files.every(f => /\.env([.\w-]*)$/.test(f))
     return keys || ['c', 'l', 'L', 'q'].some(l => flags.some(f => !f.startsWith('--') && f.includes(l))) || flags.some(f => /^--(count|quiet|silent|files-with(out)?-match(es)?)$/.test(f))
   }
-  if (tool === 'sed') return flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f)) || [values.e, operands[0]].some(s => /^s([/|#]).*=\.\*/.test(s ?? ''))
+  if (tool === 'sed') {
+    const scripts = flags.filter(f => /^-[A-Za-z]*e|^--expression/.test(f)).length
+    // `&` and `\1` would put the value back.
+    return flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f)) ||
+      (scripts < 2 && /^s([/|#])=\.\*\$?\1[^&\\]*\1[gp]*$/.test(values.e ?? operands[0] ?? ''))
+  }
   if (tool === 'ssh-keygen') return hasFlag(flags, 'l')
   return false
 }
@@ -309,7 +321,7 @@ function unwrap(words: string[]): { words: string[]; xargs: boolean } {
   while (w.length) {
     const tool = base(w[0] ?? '')
     if (/^[A-Za-z_]\w*\+?=/.test(w[0] ?? '') || /^(then|do|else|elif|if|while|until|!|\{)$/.test(tool)) w.shift()
-    else if (/^(sudo|doas|nohup|time|command|exec|nice|xargs|timeout|stdbuf|setsid)$/.test(tool) && w.length > 1) {
+    else if (/^(sudo|doas|runuser|busybox|nohup|time|command|exec|nice|xargs|timeout|stdbuf|setsid)$/.test(tool) && w.length > 1) {
       xargs = xargs || tool === 'xargs'
       w.shift()
       while (w[0]?.startsWith('-')) {
@@ -334,7 +346,10 @@ function nested(words: string[]): Cmd[][] | undefined {
   if (tool === 'ssh') {
     let i = 0
     while (args[i]?.startsWith('-')) i += takesNext(args[i] ?? '', VALUE_FLAGS.ssh?.short) ? 2 : 1
-    const remote = args.slice(args[i + 1] === '--' ? i + 2 : i + 1)
+    // ssh also takes options after the host, up to `--`.
+    let from = i + 1
+    while (args[from]?.startsWith('-') && args[from] !== '--') from += takesNext(args[from] ?? '', VALUE_FLAGS.ssh?.short) ? 2 : 1
+    const remote = args.slice(args[from] === '--' ? from + 1 : from)
     return remote.length ? shellParse(remote.join(' ')) : undefined
   }
   if (/^(ba|z|da|k)?sh$|^su$/.test(tool)) {
@@ -346,7 +361,7 @@ function nested(words: string[]): Cmd[][] | undefined {
   if (/^(pct|qm|kubectl|lxc)$/.test(tool) && args.includes('exec')) return argv(args.indexOf('--') + 1)
   if (/^(docker|podman)(-compose)?$/.test(tool) && args.includes('exec')) {
     let i = args.indexOf('exec') + 1
-    while (args[i]?.startsWith('-')) i += /^-(u|w|e)$/.test(args[i] ?? '') ? 2 : 1
+    while (args[i]?.startsWith('-')) i += takesNext(args[i] ?? '', 'uwe') || /^--(user|workdir|env|env-file)$/.test(args[i] ?? '') ? 2 : 1
     return argv(i + 1)
   }
   return undefined
@@ -376,8 +391,9 @@ function uploaded(words: string[]): string | undefined {
   if (!/^(curl|wget|http|https|xh)$/.test(base(head))) return undefined
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? ''
-    const file = /^(-T|--upload-file)$/.test(a) ? args[i + 1]
-      : /^(?:--(?:upload-file|post-file|body-file)=|-T)(.+)$/.exec(a)?.[1] ?? /(?:^|=|^-[A-Za-z])[@<]([^;]+)/.exec(a)?.[1]
+    const field = /^(http|https|xh)$/.test(base(head)) ? /^[\w.-]*@(.+)$/.exec(a)?.[1] : undefined
+    const file = field ?? (/^(-T|--(upload|post|body)-file)$/.test(a) ? args[i + 1]
+      : /^(?:--(?:upload-file|post-file|body-file)=|-T)(.+)$/.exec(a)?.[1] ?? /(?:^|=|^-[A-Za-z])[@<]([^;]+)/.exec(a)?.[1])
     if (file && isSecretFile(file)) return file
   }
   return undefined
@@ -403,8 +419,8 @@ function copyStaysSecret(source: string, dest: string, remote: boolean): boolean
   if (BACKUP_DIR.test(dest)) return true
   const path = (remote ? dest.replace(/^(rsync:\/\/[^/]*|[\w.@-]+:)/, '') : dest).replace(/\$\(\)|\$\{?\w+\}?(?=[^/]*$)/g, 'x')
   const folder = path === '' || /^(\.\.?|~)$|\/$|^\.\.\/([^./]+\/)*[^./]+$|\/\.(ssh|aws)$/.test(path)
-  if (!folder) return isSecretFile(path)
-  return !SHARED_TEMP.test(path) && isSecretFile(`${path || '.'}/${base(source.replace(/^[\w.@-]+:/, ''))}`)
+  if (SHARED_TEMP.test(path)) return false
+  return isSecretFile(folder ? `${path || '.'}/${base(source.replace(/^[\w.@-]+:/, ''))}` : path)
 }
 
 /** Follows output down the pipe. Says why it reaches the screen or the network, or undefined when it stays private. */
@@ -420,7 +436,7 @@ function leak(source: Cmd, after: Cmd[], what: Found): Found | undefined {
     const file = stage.outputs.find(o => !SCREEN.test(o))
     if (file) {
       // A secret file's text may only land where it is still treated as a secret.
-      const safe = what.kind !== 'file' || file === '/dev/null' || BACKUP_DIR.test(file) || isSecretFile(file)
+      const safe = what.kind !== 'file' || file === '/dev/null' || BACKUP_DIR.test(file) || (isSecretFile(file) && !SHARED_TEMP.test(file))
       return safe ? undefined : what
     }
   }
@@ -467,6 +483,11 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
         const file = sources.filter(isSecretFile).find(s => !copyStaysSecret(s, dest, remote))
         if (file) return { kind: remote ? 'send' : 'file', file }
         continue
+      }
+      // `while read l; do echo "$l"; done < .env`: the file feeds the whole loop or group.
+      if (input && /^(done|\})$/.test(tool) && pipelines.some(p => p.some(c => /^(cat|echo|printf|tee)$/.test(base(unwrap(c.words).words[0] ?? ''))))) {
+        const hit = leak(cmd, after, { kind: 'file', file: input })
+        if (hit) return hit
       }
       const git = tool === 'git' ? gitPrints(words.slice(1)) : []
       if (!(git.length || PRINTERS.has(tool) || words.length === 0)) continue
