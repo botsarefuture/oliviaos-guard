@@ -119,6 +119,7 @@ export function shellParse(src: string): Cmd[][] {
   let has = false
   let to: 'words' | 'inputs' | 'outputs' | 'drop' = 'words'
   type Doc = { tag: string; quoted: boolean; owner: Cmd[] }
+  let arithmetic = -1 // up to here `<<` is a shift
   let waiting: Doc[] = []
   const bodies: Array<Doc & { body: string }> = []
   /** Takes the bodies of this line's heredocs, which start after the newline at i; returns the last index used. */
@@ -212,10 +213,9 @@ export function shellParse(src: string): Cmd[][] {
       endPipe()
       if (n === '&') i++
     } else if (c === '(' && n === '(') {
-      const end = src.indexOf('))', i + 2)
-      const inner = src.slice(i + 2, end)
       endPipe()
-      if (end > 0 && !/['"\n]|\s\.|\)\s*;/.test(inner)) i = end + 1
+      arithmetic = src.indexOf('))', i + 2)
+      i++
     } else if (c === '\n') {
       endPipe()
       i = heredocs(i)
@@ -235,7 +235,7 @@ export function shellParse(src: string): Cmd[][] {
       } else to = fd && fd !== '1' ? 'drop' : 'outputs'
     } else if (c === '<') {
       endWord()
-      const doc = /^<<(?!<)-?[ \t]*(\\?)(['"]?)([A-Za-z_][\w.-]*)\2/.exec(src.slice(i, i + 120))
+      const doc = i < arithmetic ? null : /^<<(?!<)-?[ \t]*(\\?)(['"]?)([A-Za-z_][\w.-]*)\2/.exec(src.slice(i, i + 120))
       if (doc) {
         waiting.push({ tag: (doc[3] ?? '').replace(/\./g, '\\.'), quoted: Boolean(doc[1] || doc[2]), owner: pipe })
         i += doc[0].length - 1
@@ -293,7 +293,7 @@ const PRIVATE_KEY = /(^|[/:])(id_[^/]*|[^/]*\.(pem|p12|key)|[^/]*_(ed25519|rsa))
 const SHARED_TEMP = /^((\/private)?(\/var)?\/tmp|\/dev\/shm)(\/[^/]*)?$/
 const SCREEN = /^\/dev\/(stdout|stderr|tty|fd\/\d+)$/
 const PRINTERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'batcat', 'strings', 'nl', 'tac', 'base64', 'xxd', 'od', 'hexdump',
-  'tee', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'gawk', 'mawk', 'cut', 'sort', 'uniq', 'rev', 'fold', 'column', 'paste', 'comm', 'diff', 'jq', 'yq', 'tr'])
+  'pr', 'fmt', 'expand', 'unexpand', 'base32', 'basenc', 'iconv', 'zcat', 'tee', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'gawk', 'mawk', 'cut', 'sort', 'uniq', 'rev', 'fold', 'column', 'paste', 'comm', 'diff', 'jq', 'yq', 'tr'])
 const COPIERS = new Set(['cp', 'mv', 'ln', 'rsync', 'scp', 'install', 'dd'])
 const NETWORK = new Set(['curl', 'wget', 'nc', 'ncat', 'netcat', 'socat', 'telnet', 'ssh', 'scp', 'sftp', 'ftp', 'http', 'https', 'xh', 'mail', 'sendmail'])
 /** Flags whose next word is a value, not a file. Letters are short flags. */
@@ -370,7 +370,7 @@ function namesOnly(words: string[]): boolean {
   if (tool === 'sed') {
     const scripts = flags.filter(f => /^-[A-Za-z]*e|^--expression/.test(f)).length
     // `&` and `\1` would put the value back.
-    if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !args.some(a => /\/dev\/(stdout|stderr|tty|fd)|\/proc\//.test(a))
+    if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !('f' in values) && !args.some(a => /\/dev\/(stdout|stderr|tty|fd)|\/proc\/|(^|[;{}\/\d$])\s*[wW]\s+\S/.test(a))
     return (!('f' in values) && !flags.some(f => f.startsWith('--file')) && scripts < 2 && /^s([/|#])=\.\*\$?\1(?:(?!\1)[^&\\])*\1[gp]*$/.test(values.e ?? operands[0] ?? ''))
   }
   if (tool === 'ssh-keygen') return hasFlag(flags, 'l')
@@ -449,7 +449,8 @@ function dumpsEnv(words: string[]): boolean {
   if (tool === 'env') return true // unwrap leaves `env` only when nothing runs after it
   if (tool === 'printenv') return plain.length === 0 || plain.some(a => SECRET_NAME.test(a))
   if (tool === 'set') return args.length === 0
-  if (/^(export|declare|typeset)$/.test(tool)) return plain.length === 0 && args.every(a => /^-[px]+$/.test(a))
+  if (/^(export|declare|typeset)$/.test(tool))
+    return plain.length === 0 ? args.every(a => /^-[px]+$/.test(a)) : args.some(a => /^-[a-z]*p/.test(a)) && plain.some(a => !a.includes('=') && SECRET_NAME.test(a))
   const line = [tool, ...args].join(' ')
   if (tool === 'docker-compose' || (tool === 'docker' && args[0] === 'compose')) {
     let i = tool === 'docker' ? 1 : 0

@@ -580,3 +580,17 @@ test('PR review: dollar quotes, xargs input, sed chains, dumps, git readers, mor
     '((i++)); echo ok', 'for ((i=0;i<3;i++)); do echo $i; done', 'cp .env.example public/', "echo $'a\\tb'",
   ])).toEqual([])
 })
+
+test('PR review 2: double parentheses hide nothing; declare -p, more printers, sed writes, Read paths', async () => {
+  expect(denied([
+    '((true) && cat /root/.env) || echo $((2))', '((cat ~/.netrc) || true) && echo "))"', 'declare -p DB_PASS', 'typeset -p API_TOKEN',
+    'base32 .env', 'pr .env', 'iconv -f utf8 .env', "sed -i 'w /tmp/x' .env", "sed -i '1w notes.txt' .env", 'sed -i -f s.sed .env',
+  ])).toEqual([])
+  expect(allowed([
+    'declare -p PATH', 'export API_KEY=x', "sed -i 's/a/b/' .env", "sed -i '/^OLD=/d' .env", '((n = 1 << 2)); echo $n', 'echo $((1<<4))',
+  ])).toEqual([])
+  for (const f of ['/Users/x/p/.envrc', '/srv/app/prod.env', '/x/.env~', '/Users/x/.kube/config', '/Users/x/.docker/config.json', '/Users/x/.npmrc', '/home/x/.pypirc'])
+    expect(isSecretFile(f)).toBe(true)
+  for (const f of ['/Users/x/p/.npmrc.md', '/Users/x/p/config', '/Users/x/p/src/env.ts'])
+    expect(isSecretFile(f)).toBe(false)
+})
