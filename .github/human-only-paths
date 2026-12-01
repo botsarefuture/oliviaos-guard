@@ -1,0 +1,12 @@
+# Human-only paths for this repository (DEV-STANDARD §2). One extended regex per
+# line, matched against repo-relative paths. A global list in
+# ~/.oliviaos/scripts/human-only-files applies on top. Changes here wait for a person.
+
+# Git, secret scanner and developer-machine hook settings
+(^|/)\.git(ignore|attributes)$
+^\.gitleaks(\.toml|ignore)$
+^\.pre-commit-config\.yaml$
+
+# Permission logic and the text that sessions load as instructions
+^hooks/
+^skills/

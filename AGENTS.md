@@ -20,6 +20,14 @@ infrastructure details in code, tests, comments, commits or PR text.
 - **Decisions log:** `README.md` describes the current behaviour; update it in the
   same PR as a behaviour change.
 
+## Human-only paths
+
+A PR that touches any of these waits for Olivia, in addition to DEV-STANDARD §2. This repository's list
+is `.github/human-only-paths`; a global list applies on top. To check a PR, run
+`~/.oliviaos/scripts/human-only-files botsarefuture/oliviaos-guard <pr>`: any file it prints makes the PR
+human-only. It reads the list from the base branch. A new sensitive file is added to the list in the
+same PR.
+
 Rules:
 1. Branch per task, never commit to `main`. Small PRs, Conventional Commits, body says why.
 2. Bug fix = regression test. Feature = tests for main path + one failure path.
