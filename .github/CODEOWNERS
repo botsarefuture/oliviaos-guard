@@ -5,3 +5,7 @@
 # The hooks decide what every Claude session may do: permission logic, human-only.
 /hooks/              @botsarefuture
 /.claude-plugin/     @botsarefuture
+# Text that every session loads as instructions, and the merge rules for agents.
+/skills/          @botsarefuture
+/AGENTS.md        @botsarefuture
+/CLAUDE.md        @botsarefuture

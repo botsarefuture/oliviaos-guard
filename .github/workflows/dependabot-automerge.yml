@@ -7,7 +7,8 @@ permissions:
   pull-requests: write
 jobs:
   automerge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # Both: Dependabot opened it, and Dependabot caused this run (nobody else pushed).
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
