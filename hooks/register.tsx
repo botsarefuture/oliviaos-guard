@@ -225,8 +225,6 @@ const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?
 const BACKUP_DIR = /(\.oliviaos\/backups|(^|[/:])oliviaos-backups)(\/|$)/
 /** A private key stays on its host. */
 const PRIVATE_KEY = /(^|[/:])(id_[^/]*|[^/]*\.(pem|p12|key)|[^/]*_(ed25519|rsa))$/i
-/** Public certificates share the .pem ending with keys. */
-const CERTIFICATE = /(fullchain|chain|cert|ca)[\w.-]*\.pem$/i
 /** Folders every user on a host can reach. */
 const SHARED_TEMP = /^(\/private)?(\/var)?\/tmp\/?$|^\/dev\/shm\/?$/
 const SCREEN = /^\/dev\/(stdout|stderr|tty|fd\/\d+)$/
@@ -401,7 +399,7 @@ function gitPrints(args: string[]): string[] {
  */
 function copyStaysSecret(source: string, dest: string, remote: boolean): boolean {
   if (dest === '/dev/null') return true
-  if (remote && PRIVATE_KEY.test(source) && !CERTIFICATE.test(source)) return false
+  if (remote && PRIVATE_KEY.test(source)) return false
   if (BACKUP_DIR.test(dest)) return true
   const path = (remote ? dest.replace(/^(rsync:\/\/[^/]*|[\w.@-]+:)/, '') : dest).replace(/\$\(\)|\$\{?\w+\}?(?=[^/]*$)/g, 'x')
   const folder = path === '' || /^(\.\.?|~)$|\/$|^\.\.\/([^./]+\/)*[^./]+$|\/\.(ssh|aws)$/.test(path)
