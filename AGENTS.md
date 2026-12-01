@@ -28,6 +28,8 @@ Rules:
 5. Say plainly what you could not run or verify.
 6. After opening a PR: push, run `~/.oliviaos/scripts/agent-review` (fresh independent reviewer on the
    subscription, posts the `agent-review` status), fix BLOCK findings and rerun after every push.
-   Then enable auto-merge: `gh pr merge --auto --squash`. GitHub merges once required checks
+   Then, only if `gh api repos/{owner}/{repo}/rules/branches/main` lists those checks as
+   required, enable auto-merge: `gh pr merge --auto --squash`. If it does not, or the call
+   fails, never use `--auto` (it can merge at once); leave the PR for Olivia. With auto-merge on, GitHub merges once required checks
    (`tests`, `secrets`, `dependency-review`, `agent-review`) pass. PRs touching human-only paths wait for Olivia (no auto-merge); do not try to avoid them.
 7. Merged and broken → revert first (`git revert`, new PR), debug second.
