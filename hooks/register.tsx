@@ -185,6 +185,7 @@ export function shellParse(src: string): Cmd[][] {
   for (let i = 0; i < src.length; i++) {
     const c = src.charAt(i)
     const n = src.charAt(i + 1)
+    if (c === '$' && (n === "'" || n === '"')) continue
     if (c === "'") {
       const j = src.indexOf("'", i + 1)
       const end = j < 0 ? src.length : j
@@ -212,8 +213,9 @@ export function shellParse(src: string): Cmd[][] {
       if (n === '&') i++
     } else if (c === '(' && n === '(') {
       const end = src.indexOf('))', i + 2)
+      const inner = src.slice(i + 2, end)
       endPipe()
-      if (end > 0) i = end + 1
+      if (end > 0 && !/['"\n]|\s\.|\)\s*;/.test(inner)) i = end + 1
     } else if (c === '\n') {
       endPipe()
       i = heredocs(i)
@@ -257,6 +259,8 @@ export function shellParse(src: string): Cmd[][] {
 function feedsShell(words: string[]): boolean {
   const [head = '', ...args] = unwrap(words).words
   const tool = base(head)
+  if (!head) return words.some(w => base(w) === 'sudo') && words.some(w => /^(-[A-Za-z]*[si]|--(shell|login))$/.test(w))
+  if (tool === 'su') return !args.includes('-c')
   if (/^(ba|z|da|k)?sh$/.test(tool)) return !args.some(a => /^-[a-z]*c$/.test(a))
   if (tool === 'ssh') {
     let i = 0
@@ -271,7 +275,7 @@ function feedsShell(words: string[]): boolean {
 
 /** Files whose content is a secret. Reading the names, size or a hash is fine; printing the content is not. */
 const SECRET_FILE =
-  /(^|[\s'"=/:])(\.env(rc)?([.*?][\w-]*)*|[\w.-]+\.env|\.ssh\/(id_[^/\s'"]*|\*[^/\s'"]*)|[\w.-]*\.pem|[\w.-]*\.p12|[\w.-]*\.kdbx|id_(rsa|ed25519|ecdsa|dsa)[\w*-]*(\.(bak|old|orig|backup|\d+))*|[\w.-]*_ed25519|[\w.-]*_rsa|secret_key\.txt|secrets?\.(ya?ml|json|pickle|txt)|credentials(\.json)?|\.netrc|\.pgpass|\.my\.cnf|[\w.-]*\.key|token)(?=$|[\s'";|&)])/i
+  /(^|[\s'"=/:])(\.env(rc)?([.*?][\w-]*)*~?|\.git-credentials|\.docker\/config\.json|\.kube\/config|(~|\$HOME|\$\{HOME\}|(Users|home)\/[^/\s]+)\/\.(npmrc|pypirc)|[\w.-]+\.env|\.ssh\/(id_[^/\s'"]*|\*[^/\s'"]*)|[\w.-]*\.pem|[\w.-]*\.p12|[\w.-]*\.kdbx|id_(rsa|ed25519|ecdsa|dsa)[\w*-]*(\.(bak|old|orig|backup|\d+))*|[\w.-]*_ed25519|[\w.-]*_rsa|secret_key\.txt|secrets?\.(ya?ml|json|pickle|txt)|credentials(\.json)?|\.netrc|\.pgpass|\.my\.cnf|[\w.-]*\.key|token)(?=$|[\s'";|&)])/i
 const SECRET_FILE_OK = /\.(pub|example|sample|template|dist|md)$|(^|\/)(example|sample|template|dist)\.env$|(^|[/:])(fullchain|chain|cert)\d*\.pem$/i
 
 /** True when the path names a file whose content is a secret. */
@@ -299,7 +303,7 @@ const VALUE_FLAGS: Record<string, { short: string; long?: RegExp }> = {
   sed: { short: 'efl' }, awk: { short: 'Fvf' }, jq: { short: 'fL' }, head: { short: 'nc' }, tail: { short: 'nc' }, cut: { short: 'dfcb' },
   scp: { short: 'cFiJloPSX' }, rsync: { short: 'efBT', long: /^--(exclude|include|exclude-from|include-from|files-from|filter|rsh|rsync-path)$/ },
   install: { short: 'mog' }, cp: { short: 't', long: /^--target-directory$/ }, mv: { short: 't', long: /^--target-directory$/ }, ln: { short: 't', long: /^--target-directory$/ },
-  sort: { short: 'okStT' }, runuser: { short: 'ugG' }, ssh: { short: 'bcDEeFIiJLlmOoPpRSWwB' }, sudo: { short: 'ugCDprtThU' }, xargs: { short: 'InPLdEs' }, nice: { short: 'n' }, timeout: { short: 'sk' },
+  sort: { short: 'okStT' }, doas: { short: 'uC' }, runuser: { short: 'ugG' }, ssh: { short: 'bcDEeFIiJLlmOoPpRSWwB' }, sudo: { short: 'ugCDprtThU' }, xargs: { short: 'aInPLdEs' }, nice: { short: 'n' }, timeout: { short: 'sk' },
 }
 
 const base = (w: string) => w.split('/').pop() ?? w
@@ -367,16 +371,17 @@ function namesOnly(words: string[]): boolean {
     const scripts = flags.filter(f => /^-[A-Za-z]*e|^--expression/.test(f)).length
     // `&` and `\1` would put the value back.
     if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !args.some(a => /\/dev\/(stdout|stderr|tty|fd)|\/proc\//.test(a))
-    return (!('f' in values) && !flags.some(f => f.startsWith('--file')) && scripts < 2 && /^s([/|#])=\.\*\$?\1[^&\\]*\1[gp]*$/.test(values.e ?? operands[0] ?? ''))
+    return (!('f' in values) && !flags.some(f => f.startsWith('--file')) && scripts < 2 && /^s([/|#])=\.\*\$?\1(?:(?!\1)[^&\\])*\1[gp]*$/.test(values.e ?? operands[0] ?? ''))
   }
   if (tool === 'ssh-keygen') return hasFlag(flags, 'l')
   return false
 }
 
 /** Drops `sudo`, `env X=1`, `timeout 5` and the like, so the first word is the tool that runs. */
-function unwrap(words: string[]): { words: string[]; xargs: boolean } {
+function unwrap(words: string[]): { words: string[]; xargs: boolean; argsFile?: string } {
   const w = [...words]
   let xargs = false
+  let argsFile: string | undefined
   while (w.length) {
     const tool = base(w[0] ?? '')
     if (/^[A-Za-z_]\w*\+?=/.test(w[0] ?? '') || /^(then|do|else|elif|if|while|until|!|\{)$/.test(tool)) w.shift()
@@ -385,6 +390,8 @@ function unwrap(words: string[]): { words: string[]; xargs: boolean } {
       w.shift()
       while (w[0]?.startsWith('-')) {
         const f = w.shift() ?? ''
+        // `xargs -a FILE` reads its words from the file.
+        if (tool === 'xargs' && /^(-a|--arg-file)/.test(f)) argsFile = f.replace(/^(-a|--arg-file=?)/, '') || w[0]
         if (takesNext(f, VALUE_FLAGS[tool]?.short) || (tool === 'sudo' && /^--(user|group|host|prompt|chdir|role|type)$/.test(f))) w.shift()
       }
       if (tool === 'timeout') w.shift()
@@ -397,7 +404,8 @@ function unwrap(words: string[]): { words: string[]; xargs: boolean } {
       w.splice(0, i)
     } else break
   }
-  return { words: w, xargs }
+  // A bare `xargs` echoes what it reads.
+  return { words: w, xargs: xargs || base(w[0] ?? '') === 'xargs', argsFile }
 }
 
 /** The command a tool runs somewhere else: over ssh, in a shell string or inside a container. */
@@ -443,9 +451,13 @@ function dumpsEnv(words: string[]): boolean {
   if (tool === 'set') return args.length === 0
   if (/^(export|declare|typeset)$/.test(tool)) return plain.length === 0 && args.every(a => /^-[px]+$/.test(a))
   const line = [tool, ...args].join(' ')
-  if (/^docker(-compose| compose) config\b/.test(line)) return true
-  if (/^docker (container )?inspect\b/.test(line)) return !args.some(a => /^(-f|--format)/.test(a)) || /\.Env\b|\.Config\s*\}\}|json \.\s*\}\}/.test(line)
-  if (/^kubectl get secrets?\b/.test(line)) return /(-o|--output)[ =]?(yaml|json)/.test(line)
+  if (tool === 'docker-compose' || (tool === 'docker' && args[0] === 'compose')) {
+    let i = tool === 'docker' ? 1 : 0
+    while (args[i]?.startsWith('-')) i += /^(-f|-p|--(file|env-file|project-name|project-directory|profile|ansi|progress))$/.test(args[i] ?? '') ? 2 : 1
+    return args[i] === 'config'
+  }
+  if (/^docker (container )?inspect\b/.test(line)) return !args.some(a => /^(-f|--format)/.test(a)) || /\.Env\b|\.Config\s*\}\}|json \.\s*\}\}|(-f|--format)[ =]?(json( |$)|\{\{\s*\.\s*\}\})/.test(line)
+  if (tool === 'kubectl' && args.includes('get') && args.some(a => /^secrets?(\/|,|$)/.test(a))) return /(-o|--output)[ =]?(yaml|json|go-template)/.test(line)
   return /^systemctl show\b.*Environment/.test(line)
 }
 
@@ -458,7 +470,8 @@ function uploaded(words: string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? ''
     if (a.startsWith('file://') && isSecretFile(a)) return a
-    const field = /^(http|https|xh)$/.test(base(head)) ? /^[\w.-]*@(.+)$/.exec(a)?.[1] : undefined
+    const named = /^(http|https|xh)$/.test(base(head)) || args[i - 1] === '--data-urlencode'
+    const field = named ? /^[\w.-]*@(.+)$/.exec(a)?.[1] : /^--data-urlencode=[\w.-]*@(.+)$/.exec(a)?.[1]
     const file = field ?? (/^(-T|--(upload|post|body)-file)$/.test(a) ? args[i + 1]
       : /^(?:--(?:upload-file|post-file|body-file)=|-T)(.+)$/.exec(a)?.[1] ?? /(?:^|=|^-[A-Za-z])[@<]([^;]+)/.exec(a)?.[1])
     if (file && isSecretFile(file)) return file
@@ -472,8 +485,10 @@ function gitPrints(args: string[]): string[] {
   while (args[i]?.startsWith('-')) i += /^-[Cc]$/.test(args[i] ?? '') ? 2 : 1
   const [sub, rest] = [args[i], args.slice(i + 1)]
   if (rest.some(a => /^--(stat|numstat|name-only|name-status|quiet)$/.test(a))) return []
-  if (sub === 'cat-file' && rest.includes('-p')) return rest.filter(a => a.includes(':'))
-  if (sub === 'show') return rest.filter(a => a.includes(':') && !a.startsWith('-'))
+  if (sub === 'cat-file' && (rest.includes('-p') || rest.includes('blob'))) return rest.filter(a => a.includes(':'))
+  const paths = rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : []
+  if (sub === 'show') return [...rest.filter(a => a.includes(':') && !a.startsWith('-')), ...paths]
+  if (sub === 'blame') return rest.filter(a => !a.startsWith('-'))
   return sub === 'diff' ? rest.filter(a => !a.startsWith('-')) : []
 }
 
@@ -492,7 +507,7 @@ function copyStaysSecret(source: string, dest: string, remote: boolean): boolean
 }
 
 /** Folders a web server hands out. */
-const PUBLIC_DIR = /(\/var\/www\/html|\/usr\/share\/nginx\/html|\/public_html|\/htdocs)\//
+const PUBLIC_DIR = /(\/var\/www\/html|\/usr\/share\/nginx\/html|\/public_html|\/htdocs)\/|(^|\/)public\//
 /** True when others can read a file put there. */
 const isExposed = (path: string) => SHARED_TEMP.test(path) || PUBLIC_DIR.test(`${path}/`)
 
@@ -521,7 +536,7 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
     for (let i = 0; i < pipe.length; i++) {
       const cmd = pipe[i] as Cmd
       const after = [...pipe.slice(i + 1), ...tail]
-      const { words, xargs } = unwrap(cmd.words)
+      const { words, xargs, argsFile } = unwrap(cmd.words)
       const tool = base(words[0] ?? '')
       const inner = depth < 4 ? nested(words) : undefined
       if (inner) {
@@ -563,10 +578,13 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
         if (hit) return hit
       }
       const git = tool === 'git' ? gitPrints(words.slice(1)) : []
-      if (!(git.length || PRINTERS.has(tool) || words.length === 0)) continue
+      // `xargs echo < FILE` prints the file's words.
+      const echoes = xargs && /^(echo|printf|xargs)?$/.test(tool)
+      if (!(git.length || echoes || PRINTERS.has(tool) || words.length === 0)) continue
       // `... | xargs cat` gets its file names from the pipe.
       const names = xargs ? pipe.slice(0, i).flatMap(c => c.words) : []
-      const files = [...(git.length ? git : fileOperands(tool, words.slice(1))), ...cmd.inputs, ...names]
+      const read = git.length ? git : echoes ? [] : fileOperands(tool, words.slice(1))
+      const files = [...read, ...cmd.inputs, ...(echoes ? [] : names), ...(argsFile ? [argsFile] : [])]
       const env = files.find(f => ENV_FILE.test(f))
       const file = env ?? files.find(isSecretFile)
       if (!file || namesOnly(words)) continue
