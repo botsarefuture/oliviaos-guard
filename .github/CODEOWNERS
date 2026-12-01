@@ -9,3 +9,5 @@
 /skills/          @botsarefuture
 /AGENTS.md        @botsarefuture
 /CLAUDE.md        @botsarefuture
+# Allowing a secret-scan finding is a human decision.
+/.gitleaksignore @botsarefuture
