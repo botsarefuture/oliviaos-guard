@@ -552,3 +552,15 @@ test('second agent-review: message flags, heredocs, screen redirects, tee and lo
     "docker inspect -f '{{.State.Status}}' app", 'kubectl exec -n web pod -- ls', 'grep -L KEY .env', 'echo oops >&2',
   ])).toEqual([])
 })
+
+test('third agent-review: nothing fakes a heredoc, piped heredocs are read, last redirect wins', async () => {
+  expect(denied([
+    'echo "<<EOF"\ncat .env\nEOF', 'ls # <<EOF\ncat .env\nEOF', 'echo $((1<<EOF))\ncat .env\nEOF', '((x<<y))\ncat .env\ny', 'cat <<EOF\ncat is fine\ncat .env',
+    "cat <<'EOF' | bash\ncat .env\nEOF", "ssh -o 'X=y' h <<EOF\ncat /opt/.env\nEOF", 'ssh h bash -s <<EOF\ncat .env\nEOF', "sudo sh <<-EOF\n\tcat .env\n\tEOF",
+    "awk -F= -f p.awk '{print $1}' .env", "sed -i 'w /proc/self/fd/1' .env", 'cat .env >/dev/null >notes.txt', 'env > /tmp/x',
+  ])).toEqual([])
+  expect(allowed([
+    "git commit -m \"$(cat <<'EOF'\n1) don't cat .env\nEOF\n)\"", "cat <<'A' <<'B' > doc.md\ncat .env\nA\ncat .env\nB", "python3 - <<'EOF'\nprint('cat .env')\nEOF", "ssh h 'cat > notes' <<'EOF'\ncat .env\nEOF",
+    'cp .env /var/www/app/.env', 'scp .env h:/var/www/app/', 'cat .env > notes.txt >/dev/null', 'env > env.local.txt',
+  ])).toEqual([])
+})

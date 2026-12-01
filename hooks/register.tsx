@@ -106,21 +106,6 @@ export function hardStop(rawCmd: string, hour: number): string | undefined {
 export type Cmd = { words: string[]; inputs: string[]; outputs: string[] }
 
 /**
- * Removes heredoc bodies, which are data, not commands. A body fed to a shell stays, and so do the
- * `$(...)` parts of an unquoted one, because those run.
- */
-export function withoutHeredocData(src: string): string {
-  return src.replace(
-    /^(.*?)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\2(.*)\n([\s\S]*?)^[ \t]*\3[ \t]*$/gm,
-    (_all, before: string, quote: string, _tag, rest: string, body: string) => {
-      const toShell = /(^|[;&|(]\s*|\s)((ba|z|da)?sh|ssh)(\s[^'"|;&]*)?$/.test(before) && !/['"|;&]/.test(rest)
-      const runs = quote ? [] : body.match(/\$\([^()]*\)|`[^`]*`/g) ?? []
-      return `${before} ${rest}\n${toShell ? body : runs.join('\n')}`
-    },
-  )
-}
-
-/**
  * Splits a command line into pipelines of simple commands. Not a full shell: quotes, escapes, pipes,
  * lists, redirects, comments and `$(...)` are enough to tell what is run on which file.
  */
@@ -133,6 +118,22 @@ export function shellParse(src: string): Cmd[][] {
   let word = ''
   let has = false
   let to: 'words' | 'inputs' | 'outputs' | 'drop' = 'words'
+  type Doc = { tag: string; quoted: boolean; owner: Cmd[] }
+  let waiting: Doc[] = []
+  const bodies: Array<Doc & { body: string }> = []
+  /** Takes the bodies of this line's heredocs, which start after the newline at i; returns the last index used. */
+  const heredocs = (i: number): number => {
+    for (const doc of waiting) {
+      const end = new RegExp(`^\\t*${doc.tag}$`, 'm').exec(src.slice(i + 1))
+      // No closing line: read on as commands, so a wrong guess never hides one.
+      if (!end) continue
+      bodies.push({ ...doc, body: src.slice(i + 1, i + 1 + end.index) })
+      i += end.index + end[0].length
+      if (src[i + 1] === '\n') i++
+    }
+    waiting = []
+    return i
+  }
   const endWord = () => {
     if (!has) return
     if (to !== 'drop') cmd[to].push(word)
@@ -163,7 +164,10 @@ export function shellParse(src: string): Cmd[][] {
       for (; j < src.length; j++) {
         const q = src[j] === "'" || src[j] === '"' ? src.indexOf(src.charAt(j), j + 1) : -1
         const keyword = /\W/.test(src.charAt(j - 1)) ? /^(case|esac)(?!\w)/.exec(src.slice(j, j + 5))?.[1] : undefined
-        if (src[j] === '\\') j++
+        // `$((1<<n))` is arithmetic, not a heredoc.
+        const doc = src.startsWith('<<', j) && src[i + 2] !== '(' ? /^<<-?[ \t]*\\?['"]?([A-Za-z_]\w*)['"]?[^\n]*\n(?:[\s\S]*?\n)??\t*\1(?=\n|$)/.exec(src.slice(j)) : null
+        if (doc) j += doc[0].length - 1
+        else if (src[j] === '\\') j++
         else if (q > 0) j = q
         else if (keyword) cases += keyword === 'case' ? 1 : -1
         else if (src[j] === '(') depth++
@@ -206,7 +210,14 @@ export function shellParse(src: string): Cmd[][] {
     } else if (c === '&' && n !== '>') {
       endPipe()
       if (n === '&') i++
-    } else if (c === ';' || c === '\n' || c === '(' || c === ')') endPipe()
+    } else if (c === '(' && n === '(') {
+      const end = src.indexOf('))', i + 2)
+      endPipe()
+      if (end > 0) i = end + 1
+    } else if (c === '\n') {
+      endPipe()
+      i = heredocs(i)
+    } else if (c === ';' || c === '(' || c === ')') endPipe()
     else if (c === '>' || c === '&') {
       // `2>x` is not stdout. `2>&1` and `>&2` send text to a stream that is still shown.
       const fd = c === '>' && /^\d$/.test(word) ? word : ''
@@ -222,13 +233,38 @@ export function shellParse(src: string): Cmd[][] {
       } else to = fd && fd !== '1' ? 'drop' : 'outputs'
     } else if (c === '<') {
       endWord()
-      while (src[i + 1] === '<') { i++; to = 'drop' }
-      if (to !== 'drop') to = 'inputs'
+      const doc = /^<<(?!<)-?[ \t]*(\\?)(['"]?)([A-Za-z_][\w.-]*)\2/.exec(src.slice(i, i + 120))
+      if (doc) {
+        waiting.push({ tag: (doc[3] ?? '').replace(/\./g, '\\.'), quoted: Boolean(doc[1] || doc[2]), owner: pipe })
+        i += doc[0].length - 1
+      } else {
+        while (src[i + 1] === '<') { i++; to = 'drop' }
+        if (to !== 'drop') to = 'inputs'
+      }
     } else { word += c; has = true }
   }
   endPipe()
   for (const s of subs) out.push(...shellParse(s))
+  // A body is data unless a shell reads it. In an unquoted one the `$(...)` parts still run.
+  for (const { body, quoted, owner } of bodies) {
+    if (owner.some(c => feedsShell(c.words))) out.push(...shellParse(body))
+    else if (!quoted) for (const run of body.match(/\$\([^()]*\)|`[^`]*`/g) ?? []) out.push(...shellParse(run))
+  }
   return out
+}
+
+/** True when the command runs what it is fed: a shell, or ssh to a shell. */
+function feedsShell(words: string[]): boolean {
+  const [head = '', ...args] = unwrap(words).words
+  const tool = base(head)
+  if (/^(ba|z|da|k)?sh$/.test(tool)) return !args.some(a => /^-[a-z]*c$/.test(a))
+  if (tool === 'ssh') {
+    let i = 0
+    while (args[i]?.startsWith('-')) i += takesNext(args[i] ?? '', VALUE_FLAGS.ssh?.short) ? 2 : 1
+    return args.length <= i + 1 || feedsShell(args.slice(i + 1).join(' ').split(/\s+/))
+  }
+  if (/^(docker|podman|pct|kubectl)$/.test(tool) && args.includes('exec')) return args.some(a => /^(ba|z|da|k)?sh$/.test(base(a)))
+  return false
 }
 
 // ---------- secrets and web roots ----------
@@ -315,7 +351,7 @@ function namesOnly(words: string[]): boolean {
   if (/^(wc|shasum|sha(1|256|512)sum|md5(sum)?)$/.test(tool)) return true
   const { flags, values, operands } = parseArgs(tool, args)
   if (tool === 'cut') return !flags.some(f => /^--(complement|output-delimiter)/.test(f)) && (values.d === '=' || flags.includes('-d=')) && (values.f === '1' || flags.includes('-f1'))
-  if (/awk$/.test(tool)) return !('v' in values) && !operands.slice(1).some(o => /^\w+=/.test(o)) && (values.F === '=' || flags.includes('-F=')) && /^\{\s*print\s+\$1\s*\}$/.test(operands[0] ?? '')
+  if (/awk$/.test(tool)) return flags.every(f => f.startsWith('-F')) && !operands.slice(1).some(o => /^\w+=/.test(o)) && (values.F === '=' || flags.includes('-F=')) && /^\{\s*print\s+\$1\s*\}$/.test(operands[0] ?? '')
   if (/^([ef]?grep|rg)$/.test(tool)) {
     // `grep -o '^[^=]+' .env` prints the key names. Only for env files: in a key file whole lines would match.
     // One pattern only (a second one could print values), and the files named: piped text may be anything.
@@ -330,7 +366,7 @@ function namesOnly(words: string[]): boolean {
   if (tool === 'sed') {
     const scripts = flags.filter(f => /^-[A-Za-z]*e|^--expression/.test(f)).length
     // `&` and `\1` would put the value back.
-    if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !args.some(a => /\/dev\/(stdout|stderr|tty|fd)/.test(a))
+    if (flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f))) return !args.some(a => /\/dev\/(stdout|stderr|tty|fd)|\/proc\//.test(a))
     return (!('f' in values) && !flags.some(f => f.startsWith('--file')) && scripts < 2 && /^s([/|#])=\.\*\$?\1[^&\\]*\1[gp]*$/.test(values.e ?? operands[0] ?? ''))
   }
   if (tool === 'ssh-keygen') return hasFlag(flags, 'l')
@@ -455,8 +491,10 @@ function copyStaysSecret(source: string, dest: string, remote: boolean): boolean
   return isSecretFile(folder ? `${path || '.'}/${base(source.replace(/^[\w.@-]+:/, ''))}` : path)
 }
 
+/** Folders a web server hands out. */
+const PUBLIC_DIR = /(\/var\/www\/html|\/usr\/share\/nginx\/html|\/public_html|\/htdocs)\//
 /** True when others can read a file put there. */
-const isExposed = (path: string) => SHARED_TEMP.test(path) || WEB_ROOT.test(`${path}/`)
+const isExposed = (path: string) => SHARED_TEMP.test(path) || PUBLIC_DIR.test(`${path}/`)
 
 /** Follows output down the pipe. Says why it reaches the screen or the network, or undefined when it stays private. */
 function leak(source: Cmd, after: Cmd[], what: Found): Found | undefined {
@@ -469,11 +507,10 @@ function leak(source: Cmd, after: Cmd[], what: Found): Found | undefined {
       if (NETWORK.has(base(words[0] ?? ''))) return { kind: 'send', file: what.kind === 'file' ? what.file : 'the environment' }
     }
     // A secret file's text may only land where it is still treated as a secret.
-    const safe = (f: string) => what.kind !== 'file' || f === '/dev/null' || BACKUP_DIR.test(f) || (isSecretFile(f) && !isExposed(f))
+    const safe = (f: string) => f === '/dev/null' || (!isExposed(f) && (what.kind !== 'file' || BACKUP_DIR.test(f) || isSecretFile(f)))
     if (i > 0 && base(words[0] ?? '') === 'tee' && words.slice(1).some(a => !a.startsWith('-') && (SCREEN.test(a) || !safe(a)))) return what
-    if (stage.outputs.some(o => SCREEN.test(o))) return what
-    const file = stage.outputs[0]
-    if (file) return safe(file) ? undefined : what
+    const file = stage.outputs[stage.outputs.length - 1]
+    if (file) return !SCREEN.test(file) && safe(file) ? undefined : what
   }
   return what
 }
@@ -550,7 +587,7 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
 export function printsSecret(rawCmd: string): string | undefined {
   if (/OLIVIAOS_PRINT_SECRET=1/.test(commandPart(rawCmd))) return undefined
   // Not commandPart here: `--body "$(cat .env)"` looks like a message and still runs.
-  const found = findLeak(shellParse(withoutHeredocData(rawCmd)), [])
+  const found = findLeak(shellParse(rawCmd), [])
   if (!found) return undefined
   const how = 'Use `.env.example` for the key names, or the infra map (infra_get) for which secret lives where. Print names, sizes or hashes, never values: `cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`, `docker inspect --format ...`. To compare two secrets, compare their hashes. A backup copy goes under ~/.oliviaos/backups/ or /root/oliviaos-backups/. To copy into another folder keep the file name and end the target with `/`. If the step truly needs the value, log why with ~/.oliviaos/scripts/log, then rerun with `OLIVIAOS_PRINT_SECRET=1` in the command; a secret that was printed or sent elsewhere must then be rotated.'
   if (found.kind === 'env') return `SECRET: this prints environment or container settings, which hold passwords and tokens, into the transcript. ${how}`
