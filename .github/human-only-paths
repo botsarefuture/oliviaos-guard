@@ -2,6 +2,14 @@
 # line, matched against repo-relative paths. A global list in
 # ~/.oliviaos/scripts/human-only-files applies on top. Changes here wait for a person.
 
+# CI, agent rules and local secrets. The global list covers most of these too; they
+# are repeated so that this file stands on its own.
+^\.github/
+^\.claude(-plugin)?/
+(^|/)(AGENTS|CLAUDE)\.md$
+(^|/)\.mcp\.json$
+(^|/)\.env
+
 # Git, secret scanner and developer-machine hook settings
 (^|/)\.git(ignore|attributes)$
 ^\.gitleaks(\.toml|ignore)$
