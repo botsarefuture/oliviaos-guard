@@ -212,7 +212,7 @@ export function shellParse(src: string): Cmd[][] {
 /** Files whose content is a secret. Reading the names, size or a hash is fine; printing the content is not. */
 const SECRET_FILE =
   /(^|[\s'"=/:])(\.env(rc)?([.*?][\w-]*)*|[\w.-]+\.env|\.ssh\/(id_[^/\s'"]*|\*[^/\s'"]*)|[\w.-]*\.pem|[\w.-]*\.p12|[\w.-]*\.kdbx|id_(rsa|ed25519|ecdsa|dsa)[\w*-]*(\.(bak|old|orig|backup|\d+))*|[\w.-]*_ed25519|[\w.-]*_rsa|secret_key\.txt|secrets?\.(ya?ml|json|pickle|txt)|credentials(\.json)?|\.netrc|\.pgpass|\.my\.cnf|[\w.-]*\.key|token)(?=$|[\s'";|&)])/i
-const SECRET_FILE_OK = /\.(pub|example|sample|template|dist|md)$|(^|\/)(example|sample|template|dist)\.env$/i
+const SECRET_FILE_OK = /\.(pub|example|sample|template|dist|md)$|(^|\/)(example|sample|template|dist)\.env$|(^|[/:])(fullchain|chain|cert)\d*\.pem$/i
 
 /** True when the path names a file whose content is a secret. */
 export function isSecretFile(path: string): boolean {
@@ -225,6 +225,8 @@ const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?
 const BACKUP_DIR = /(\.oliviaos\/backups|(^|[/:])oliviaos-backups)(\/|$)/
 /** A private key stays on its host. */
 const PRIVATE_KEY = /(^|[/:])(id_[^/]*|[^/]*\.(pem|p12|key)|[^/]*_(ed25519|rsa))$/i
+/** Public certificates share the .pem ending with keys. */
+const CERTIFICATE = /(fullchain|chain|cert|ca)[\w.-]*\.pem$/i
 /** Folders every user on a host can reach. */
 const SHARED_TEMP = /^(\/private)?(\/var)?\/tmp\/?$|^\/dev\/shm\/?$/
 const SCREEN = /^\/dev\/(stdout|stderr|tty|fd\/\d+)$/
@@ -290,8 +292,11 @@ function namesOnly(words: string[]): boolean {
   if (/awk$/.test(tool)) return (values.F === '=' || flags.includes('-F=')) && /^\{\s*print\s+\$1\s*\}$/.test(operands[0] ?? '')
   if (/^([ef]?grep|rg)$/.test(tool)) {
     // `grep -o '^[^=]+' .env` prints the key names. Only for env files: in a key file whole lines would match.
-    const keys = hasFlag(flags, 'o') && /^\^(\[\^=\]|\[[A-Z_a-z0-9-]*_[A-Z_a-z0-9-]*\])[*+]$/.test(values.e ?? operands[0] ?? '') &&
-      operands.slice('e' in values ? 0 : 1).every(f => /\.env([.\w-]*)$/.test(f))
+    // One pattern only (a second one could print values), and the files named: piped text may be anything.
+    const patterns = flags.filter(f => /^-[A-Za-z]*e|^--regexp/.test(f)).length
+    const files = operands.slice(patterns ? 0 : 1)
+    const keys = hasFlag(flags, 'o') && patterns < 2 && /^\^(\[\^=\]|\[[A-Z_a-z0-9-]*_[A-Z_a-z0-9-]*\])[*+]$/.test(values.e ?? operands[0] ?? '') &&
+      files.length > 0 && files.every(f => /\.env([.\w-]*)$/.test(f))
     return keys || ['c', 'l', 'L', 'q'].some(l => flags.some(f => !f.startsWith('--') && f.includes(l))) || flags.some(f => /^--(count|quiet|silent|files-with(out)?-match(es)?)$/.test(f))
   }
   if (tool === 'sed') return flags.some(f => /^(-[a-zA-Z]*i|--in-place)/.test(f)) || [values.e, operands[0]].some(s => /^s([/|#]).*=\.\*/.test(s ?? ''))
@@ -311,7 +316,7 @@ function unwrap(words: string[]): { words: string[]; xargs: boolean } {
       w.shift()
       while (w[0]?.startsWith('-')) {
         const f = w.shift() ?? ''
-        if (takesNext(f, VALUE_FLAGS[tool]?.short)) w.shift()
+        if (takesNext(f, VALUE_FLAGS[tool]?.short) || (tool === 'sudo' && /^--(user|group|host|prompt|chdir|role|type)$/.test(f))) w.shift()
       }
       if (tool === 'timeout') w.shift()
     } else if (tool === 'env') {
@@ -396,7 +401,7 @@ function gitPrints(args: string[]): string[] {
  */
 function copyStaysSecret(source: string, dest: string, remote: boolean): boolean {
   if (dest === '/dev/null') return true
-  if (remote && PRIVATE_KEY.test(source)) return false
+  if (remote && PRIVATE_KEY.test(source) && !CERTIFICATE.test(source)) return false
   if (BACKUP_DIR.test(dest)) return true
   const path = (remote ? dest.replace(/^(rsync:\/\/[^/]*|[\w.@-]+:)/, '') : dest).replace(/\$\(\)|\$\{?\w+\}?(?=[^/]*$)/g, 'x')
   const folder = path === '' || /^(\.\.?|~)$|\/$|^\.\.\/([^./]+\/)*[^./]+$|\/\.(ssh|aws)$/.test(path)
@@ -465,11 +470,11 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
         if (file) return { kind: remote ? 'send' : 'file', file }
         continue
       }
-      const git = tool === 'git' ? gitPrints(words.slice(1)) : undefined
-      if (!(git || PRINTERS.has(tool) || words.length === 0)) continue
+      const git = tool === 'git' ? gitPrints(words.slice(1)) : []
+      if (!(git.length || PRINTERS.has(tool) || words.length === 0)) continue
       // `... | xargs cat` gets its file names from the pipe.
       const names = xargs ? pipe.slice(0, i).flatMap(c => c.words) : []
-      const files = [...(git ?? fileOperands(tool, words.slice(1))), ...cmd.inputs, ...names]
+      const files = [...(git.length ? git : fileOperands(tool, words.slice(1))), ...cmd.inputs, ...names]
       const env = files.find(f => ENV_FILE.test(f))
       const file = env ?? files.find(isSecretFile)
       if (!file || namesOnly(words)) continue

@@ -507,11 +507,11 @@ test('the Bash hook refuses a secret print and says what to use instead', async 
 test('review findings: wrapped commands, git, redirect targets and long globs', async () => {
   expect(denied([
     'sudo -iu app cat .env', `ssh h sudo -iu app cat /opt/.env`, 'ssh h -- cat .env', 'git show HEAD:.env', 'git -C app diff .env', 'tee < .env',
-    'cat prod.env', "grep -oE '^[^=]+' ~/.ssh/id_rsa", "grep -o '^[A-Za-z0-9+/]*' .env", 'sort -o notes.txt .env',
+    "grep -o -e '=.*' -e '^[^=]*' .env", "cat .env | grep -o '^[^=]*'", 'sudo --user app cat .env', 'cat prod.env', "grep -oE '^[^=]+' ~/.ssh/id_rsa", "grep -o '^[A-Za-z0-9+/]*' .env", 'sort -o notes.txt .env',
   ])).toEqual([])
   expect(allowed([
     'echo A=1 | tee -a .env', "grep -o '^[A-Z_]*' .env", "grep -oE '^[^=]+' .env.local", 'sort -o .env .env', 'cat .env &>/dev/null',
-    'git diff --stat .env', 'git show HEAD:.env.example', 'git diff src/', 'cat example.env',
+    'git hash-object --stdin < .env', 'scp fullchain.pem h:/etc/nginx/ssl/', "grep -o -e '^[^=]*' .env", 'git diff --stat .env', 'git show HEAD:.env.example', 'git diff src/', 'cat example.env',
   ])).toEqual([])
   const t = Date.now()
   printsSecret(`cat .env${'*'.repeat(60)}!`)
