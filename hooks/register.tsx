@@ -645,6 +645,33 @@ async function forwardPrompt($: EngineInterface, tool: string, input: unknown) {
   }
 }
 
+// ---------- requirements intake ----------
+/**
+ * Her typed message, already secret-masked, as one small spool file for Hub's requirements registry intake.
+ * No network here: launchd job os.olivia.hub-req-intake (Hub repo, scripts/requirements/intake-flush.mjs) sends the
+ * spool to Hub, whose import token stays in CT 110. Nothing goes to any other service. One file per message, so two
+ * sessions never write the same file.
+ */
+export function intakeRecord(text: string, session: string, folder: string, origin: string, now: Date = new Date()): { name: string; body: string } | undefined {
+  if (!text.trim()) return undefined
+  const at = now.toISOString()
+  const name = `${at.replace(/[:.]/g, '-')}-${Math.random().toString(36).slice(2, 10)}.json`
+  return { name, body: JSON.stringify({ at, session, cwd: folder, origin, text: maskPromptSecrets(text).text }) }
+}
+
+async function captureIntake($: EngineInterface, text: string, origin: string) {
+  try {
+    const home = (await $.env.get('HOME')) ?? ''
+    if (!home) return
+    let session = ''
+    try { session = await $.session.id() } catch {}
+    const r = intakeRecord(text, session, cwd, origin)
+    if (r) await $.fs.write(`${home}/.oliviaos/intake/spool/${r.name}`, r.body)
+  } catch {
+    // Never break or slow a prompt over intake.
+  }
+}
+
 export const register: Register = on => {
   // 8: permission prompts go to the OliviaOS inbox; classifier blocks are recorded so
   // settings.json can be fixed. Observe only: the guard never answers a prompt.
@@ -696,6 +723,8 @@ export const register: Register = on => {
         }).catch(() => {})
       }
     }
+    // 10: requirements registry intake: every message she types is kept until it is filed in Hub (masked text only).
+    if (hers && !e.command) void captureIntake($, e.text, String(origin ?? 'composer'))
     if (hers && !e.command && looksLikeFeedback(e.text)) add.push(PREFS_REMINDER)
     // No network here: the names come from the plugin's own store.
     if (!e.isMeta && !e.command) {
