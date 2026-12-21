@@ -18,3 +18,6 @@
 # Permission logic and the text that sessions load as instructions
 ^hooks/
 ^skills/
+
+# Script blocks that agents run, their effect policy and the index loaded as instructions
+^\.blocks/
