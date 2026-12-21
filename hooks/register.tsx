@@ -105,6 +105,20 @@ export function hardStop(rawCmd: string, hour: number): string | undefined {
 /** One simple command: its words, the files it reads with `<` and the files its stdout goes to. */
 export type Cmd = { words: string[]; inputs: string[]; outputs: string[] }
 
+/** Escapes the quotes of a heredoc body's plain text; those inside `$(...)` belong to the command there. */
+function escapeText(body: string): string {
+  let depth = 0
+  let out = ''
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charAt(i)
+    if (c === '$' && body[i + 1] === '(') { depth++; out += '$('; i++; continue }
+    if (depth && c === '(') depth++
+    else if (depth && c === ')') depth--
+    out += c === '"' && !depth ? '\\"' : c
+  }
+  return out
+}
+
 /** Where the quote opened at i closes (the end of the text when it never does). */
 function closingQuote(src: string, i: number): number {
   const q = src.charAt(i)
@@ -272,7 +286,7 @@ export function shellParse(src: string): Cmd[][] {
     // `xargs cat <<EOF` gets its file names from the body.
     for (const c of owner) if (unwrap(c.words).xargs) c.words.push(...body.split(/\s+/).filter(Boolean))
     if (owner.some(c => feedsShell(c.words)) || !owner.length || !owner.every(c => readsData(c.words))) out.push(...shellParse(body))
-    else if (!quoted) out.push(...shellParse(`: "${body.replace(/"/g, '\\"')}"`))
+    else if (!quoted) out.push(...shellParse(`: "${escapeText(body)}"`))
   }
   return out
 }
@@ -550,6 +564,27 @@ function nested(words: string[]): Cmd[][] | undefined {
   return undefined
 }
 
+/** Tools that run the command at the end of their own arguments. */
+const WRAPPERS = /^(sshpass|chroot|systemd-run|lxc-attach|lxc|nsenter|unshare|setpriv|ionice|chrt|taskset|flatpak-spawn|firejail|bwrap|proot|fakeroot|strace|ltrace|unbuffer|caffeinate|vagrant|wsl)$/
+
+/**
+ * The commands held in a tool's arguments, whatever the tool is: a shell with `-c`, and for a known wrapper
+ * the command after `--` or from the first shell, ssh or printing tool on.
+ */
+function wrapped(words: string[]): Cmd[][] | undefined {
+  const [head = '', ...args] = words
+  const tool = base(head)
+  const from = (i: number): Cmd[][] => [[{ words: args.slice(i), inputs: [], outputs: [] }]]
+  const shell = args.findIndex((a, i) => SHELL.test(base(a)) && args.slice(i + 1, i + 4).some(f => /^-[a-z]*c$/.test(f)))
+  if (shell >= 0) return from(shell)
+  const runs = /^(docker|podman)(-compose)?$/.test(tool) && args.includes('run')
+  if (!runs && !WRAPPERS.test(tool)) return undefined
+  const dashes = args.indexOf('--')
+  if (dashes >= 0) return from(dashes + 1)
+  const i = args.findIndex(a => SHELL.test(base(a)) || base(a) === 'ssh' || PRINTERS.has(base(a)))
+  return i >= 0 ? from(i) : undefined
+}
+
 /** True when the command itself prints environment or container settings. */
 function dumpsEnv(words: string[]): boolean {
   const [head = '', ...args] = words
@@ -571,7 +606,10 @@ function dumpsEnv(words: string[]): boolean {
   return /^systemctl show\b.*Environment/.test(line)
 }
 
-type Found = { kind: 'env' } | { kind: 'file'; file: string } | { kind: 'send'; file: string }
+/** How many commands inside commands are read before the rule gives up and refuses. */
+const MAX_DEPTH = 12
+
+type Found = { kind: 'deep' } | { kind: 'env' } | { kind: 'file'; file: string } | { kind: 'send'; file: string }
 
 /** The secret file a network tool is told to upload, if any. */
 function uploaded(words: string[]): string | undefined {
@@ -649,15 +687,17 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
       const after = [...pipe.slice(i + 1), ...tail]
       const { words, xargs, argsFile } = unwrap(cmd.words)
       const tool = base(words[0] ?? '')
-      const inner = depth < 4 ? nested(words) : undefined
+      const inner = nested(words) ?? wrapped(words)
       if (inner) {
+        if (depth >= MAX_DEPTH) return { kind: 'deep' }
         const hit = findLeak(inner, [{ words: [], inputs: [], outputs: cmd.outputs }, ...after], depth + 1)
         if (hit) return hit
       }
       // `echo "cat .env" | bash`: the text is a script for the shell later in the pipe.
-      if (depth < 4 && (tool === 'echo' || tool === 'printf')) {
+      if (tool === 'echo' || tool === 'printf') {
         const k = pipe.findIndex((c, j) => j > i && feedsShell(c.words))
         if (k > i) {
+          if (depth >= MAX_DEPTH) return { kind: 'deep' }
           const shell = pipe[k] as Cmd
           const hit = findLeak(shellParse(written(tool, words.slice(1))), [{ words: [], inputs: [], outputs: shell.outputs }, ...pipe.slice(k + 1), ...tail], depth + 1)
           if (hit) return hit
@@ -717,6 +757,30 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
   return undefined
 }
 
+// The rule of 0.13.0, which matched text. It stays as a floor under the parser: what it refused is still
+// refused, whatever wrapper the command sits in. Change it only to refuse more.
+const TEXT_SECRET_FILE =
+  /(^|[\s'"=/])(\.env(\.(?!example|sample|template|dist)[\w-]+)?|[\w.-]*\.pem|[\w.-]*\.p12|[\w.-]*\.kdbx|id_(rsa|ed25519|ecdsa|dsa)[\w-]*|[\w.-]*_ed25519|[\w.-]*_rsa|secret_key\.txt|secrets?\.(ya?ml|json|pickle|txt)|credentials(\.json)?|\.netrc|\.pgpass|\.my\.cnf|[\w.-]*\.key|token)(?=$|[\s'";|&)])/i
+const TEXT_SECRET_FILE_OK = /\.(pub|example|sample|template|dist|md)$/i
+const TEXT_PRINTS = /(^|[;&|(`'"]\s*|\bsudo\s+(?:-\w+\s+)*|\bxargs\s+)(cat|head|tail|less|more|bat|strings|nl|tac|base64|xxd|od)\b/
+const TEXT_PRINTS_ENV = /(^|[;&|(`'"]\s*|\bsudo\s+(?:-\w+\s+)*)(printenv|env)\s*($|[;&|)'"])|\bdocker\s+(compose\s+config|inspect\b(?![^;&|]*(--format|-f)\b))|\bkubectl\s+get\s+secrets?\b[^;&|]*-o\s*(yaml|json)|\bsystemctl\s+show\b[^;&|]*Environment|\bcat\s+\/proc\/\d+\/environ/
+const TEXT_NAMES_ONLY =
+  /\|\s*(wc\b|shasum\b|sha(1|256|512)sum\b|md5(sum)?\b|cut\s+-d\s*['"]?=['"]?\s+-f\s*1\b|awk\s+-F\s*['"]?=['"]?\s+'\{\s*print\s+\$1\s*\}'|grep\s+-(c|l|q)\b|sed\s+(-E\s+|-r\s+)?['"]s[/|#][^'"]*=\.\*[^'"]*['"]|ssh-keygen\s+-l)|\bssh-keygen\s+-l(f)?\b|(^|[^0-9&>])>{1,2}\s*(?![&>])['"]?[^\s|;&'"]+/
+
+const textSecretFile = (path: string) => TEXT_SECRET_FILE.test(` ${path}`) && !TEXT_SECRET_FILE_OK.test(path)
+
+/** What the text rule finds in the command: the environment, a secret file, or nothing. */
+function textFinds(rawCmd: string): Found | undefined {
+  for (const part of commandPart(rawCmd).split(/&&|;|\n/)) {
+    if (TEXT_NAMES_ONLY.test(part)) continue
+    if (TEXT_PRINTS_ENV.test(part)) return { kind: 'env' }
+    if (!TEXT_PRINTS.test(part)) continue
+    const file = part.split(/\s+/).map(w => w.replace(/^['"(]+|['");]+$/g, '')).find(textSecretFile)
+    if (file) return { kind: 'file', file }
+  }
+  return undefined
+}
+
 /**
  * Returns a deny reason when a Bash command would print a secret's value into the transcript, copy it
  * somewhere it is no longer treated as one, or send it over the network. Audit agents have printed
@@ -734,8 +798,10 @@ export function printsSecret(rawCmd: string): string | undefined {
       if (/^(echo|printf)$/.test(base(head))) found ??= findLeak(shellParse(written(base(head), args)), [])
     }
   }
+  found ??= textFinds(rawCmd)
   if (!found) return undefined
   const how = 'Use `.env.example` for the key names, or the infra map (infra_get) for which secret lives where. Print names, sizes or hashes, never values: `cut -d= -f1 .env`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`, `docker inspect --format ...`. To compare two secrets, compare their hashes. A backup copy goes under ~/.oliviaos/backups/ or /root/oliviaos-backups/. To copy into another folder keep the file name and end the target with `/`. If the step truly needs the value, log why with ~/.oliviaos/scripts/log, then rerun with `OLIVIAOS_PRINT_SECRET=1` in the command; a secret that was printed or sent elsewhere must then be rotated.'
+  if (found.kind === 'deep') return `SECRET: this nests commands too deeply to check what they print. ${how}`
   if (found.kind === 'env') return `SECRET: this prints environment or container settings, which hold passwords and tokens, into the transcript. ${how}`
   // Redact before cutting: a cut can drop the `password=` that marks a value.
   const name = redact(found.file).slice(-60)
@@ -1384,7 +1450,7 @@ export const register: Register = on => {
 
   // 3: carry the rule into subagent and session briefs.
   on('tool.call', async ($, e: any, next) => {
-    if (e.tool === 'Read' && typeof e.file_path === 'string' && isSecretFile(e.file_path))
+    if (e.tool === 'Read' && typeof e.file_path === 'string' && (isSecretFile(e.file_path) || textSecretFile(e.file_path)))
       return refuse($, 'SECRET: reading this file puts its content in the transcript for good. Use Bash for names, size or hash only: `cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`.', `Read ${e.file_path}`)
     if (typeof e.tool === 'string' && INFRA_GET.test(e.tool)) {
       const ran: any = await next(e)
