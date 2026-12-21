@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets } from './register'
+import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord } from './register'
 
 const DAY = 14
 const NIGHT = 2
@@ -618,4 +618,16 @@ test('PR review 4: cutting at = is names only for KEY=value files; /dev/tcp is t
     'cut -d= -f1 .env', 'cut -d= -f1 prod.env', 'cat .env.local | cut -d= -f1', 'cut -d= -f1 ~/.aws/credentials', 'env | cut -d= -f1',
     "sed -i 's/a/b/' ~/.netrc", 'wc -c ~/.netrc', 'grep -c . ~/.ssh/id_rsa', "ssh h 'cut -d= -f1 /opt/app/.env'",
   ])).toEqual([])
+})
+
+test('requirements intake: one masked spool file per message, nothing for empty text', async () => {
+  const fake = 'ghp_' + 'T'.repeat(36) // made-up test value
+  const r = intakeRecord(`please build X, token ${fake}`, 'sess-1', '/Users/x/code/hub', 'composer', new Date('2026-12-11T12:00:00Z'))!
+  expect(r.name).toMatch(/^2026-12-11T12-00-00-000Z-[a-z0-9]+\.json$/)
+  const body = JSON.parse(r.body)
+  expect(body.session).toBe('sess-1')
+  expect(body.cwd).toBe('/Users/x/code/hub')
+  expect(body.text.includes(fake)).toBe(false)
+  expect(body.text).toMatch(/please build X/)
+  expect(intakeRecord('   ', 's', '', 'composer')).toBe(undefined)
 })
