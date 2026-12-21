@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord } from './register'
+import { caveSwitch, helsinkiHour, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord } from './register'
 
 const DAY = 14
 const NIGHT = 2
@@ -105,7 +105,7 @@ test('isNight boundaries', async () => {
 test('a permission question is refused in the day, a factual one goes through', async ($, on) => {
   on('tool.call', () => ({ result: { ok: true } }))
   const ask = (q: string) => $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: q, header: 'x', multiSelect: false, options: [{ label: 'a', description: '' }, { label: 'b', description: '' }] }] } as any)
-  const night = isNight(new Date().getHours())
+  const night = isNight(helsinkiHour())
   const r1: any = await ask('Should I restart nginx?')
   expect(JSON.stringify(r1)).toMatch(night ? /NIGHT|AUTONOMY/ : /AUTONOMY/)
 })
