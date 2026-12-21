@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord } from './register'
+import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord, helsinkiHour } from './register'
 
 const DAY = 14
 const NIGHT = 2
@@ -105,7 +105,7 @@ test('isNight boundaries', async () => {
 test('a permission question is refused in the day, a factual one goes through', async ($, on) => {
   on('tool.call', () => ({ result: { ok: true } }))
   const ask = (q: string) => $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: q, header: 'x', multiSelect: false, options: [{ label: 'a', description: '' }, { label: 'b', description: '' }] }] } as any)
-  const night = isNight(new Date().getHours())
+  const night = isNight(helsinkiHour())
   const r1: any = await ask('Should I restart nginx?')
   expect(JSON.stringify(r1)).toMatch(night ? /NIGHT|AUTONOMY/ : /AUTONOMY/)
 })
@@ -631,3 +631,43 @@ test('requirements intake: one masked spool file per message, nothing for empty 
   expect(body.text).toMatch(/please build X/)
   expect(intakeRecord('   ', 's', '', 'composer')).toBe(undefined)
 })
+
+test('a command written as text and handed to a shell is read as a command', async () => {
+  expect(denied([
+    'echo "cat .env" | bash', 'echo "cat .env" | sh', 'echo "cat .env" | sudo bash', 'echo "cat .env" | ssh h', 'echo "cat .env" | ssh h bash -s',
+    'echo -e "cat .env\\n" | zsh', 'echo "cat ~/.ssh/id_rsa" | bash', 'echo "cat .env" | tee run.log | bash', 'echo "cat .env" | docker exec -i app sh',
+    'printf "cat .env" | bash', 'printf "cat .env\\n" | sh', "printf 'cat %s\\n' .env | bash", "printf '%s\\n' 'cat .env' | bash",
+    `sh -c "cat \\$0" .env`, `sh -c 'cat "$1"' _ .env`, `bash -c 'cat "$@"' _ .env`,
+    'script -c "cat .env"', 'script -qc "cat .env" /dev/null', 'script --command="cat .env"', 'script -q /dev/null cat .env',
+    'tmux new "cat .env"', 'tmux new -d -s x "cat .env"', 'tmux -L s new-session -d "cat .env"', 'tmux new-window "cat .env"',
+    'tmux send-keys -t x "cat .env" Enter', 'screen -X stuff "cat .env"', 'watch "cat .env"',
+    '(echo "cat .env") | bash', '{ echo "cat .env"; } | sudo bash', 'echo "cat .env" | (bash)', 'bash <(echo "cat .env")', 'bash < <(echo "cat .env")',
+    'source <(echo "cat .env")', 'eval "$(echo \'cat .env\')"', 'echo "cat .env" | xargs -0 sh -c', 'echo "cat .env" | xargs -I{} bash -c "{}"',
+    'runuser -l app -c "cat .env"', 'flock /tmp/l -c "cat .env"', 'fish -c "cat .env"', 'trap "cat .env" EXIT', 'find . -exec sh -c "cat .env" ;', 'watch -n 1 "cat .env"', 'screen -dm sh -c "cat .env"',
+  ])).toEqual([])
+  expect(allowed([
+    'echo "cat .env"', 'echo "cat .env" | grep env', 'echo "cut -d= -f1 .env" | bash', 'echo "cat .env" | bash | wc -l', 'echo "ls -la" | bash',
+    "sh -c 'wc -c $0' .env", `bash -c 'awk -F= "{print \\$1}" "$1"' _ .env`, 'tmux new -s env', 'tmux attach -t env', 'script session.log', 'watch -n 5 ls',
+    '(echo "cat .env") | grep env', 'diff <(echo "cat .env") notes.txt', 'eval "$(ssh-agent -s)"', 'find . -exec grep -l KEY {} +',
+  ])).toEqual([])
+})
+
+test('a refusal never carries a secret value to report_work', async ($, on) => {
+  const calls: any[] = []
+  const runs: any[] = []
+  on('tool.call', () => ({ result: {} }))
+  on('process.run', (_: any, e: any) => { runs.push(e); return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } })
+  on('env.get', () => ({ value: '/Users/x' }))
+  on('mcp.call', (_, e: any) => { calls.push(e); return { value: { content: [], isError: false } } })
+  const long = 'FAKEVALUE123'.repeat(8) // made-up, longer than the 60 characters a reason quotes
+  for (const value of ['FAKEVALUE123', long]) {
+    const r: any = await $.tool.call({ tool: 'Bash', command: `echo "password=${value} token" | xargs cat` } as any)
+    expect(r.deny).toMatch(/^oliviaos-guard: SECRET/)
+    expect(r.deny).toContain('OLIVIAOS_PRINT_SECRET=1')
+    expect(r.deny.includes('FAKEVALUE123')).toBe(false)
+  }
+  expect(JSON.stringify(calls)).toMatch(/blocked/)
+  expect(JSON.stringify(calls).includes('FAKEVALUE123')).toBe(false)
+  expect(JSON.stringify(runs).includes('FAKEVALUE123')).toBe(false)
+})
+

@@ -292,8 +292,12 @@ function readsData(words: string[]): boolean {
 
 /** True when the command runs what it is fed: a shell, or ssh to a shell. */
 function feedsShell(words: string[]): boolean {
-  const [head = '', ...args] = unwrap(words).words
+  const { words: bare, xargs } = unwrap(words)
+  const [head = '', ...args] = bare
   const tool = base(head)
+  // `... | xargs -I{} sh -c {}`: the piped text is the script.
+  const script = args[args.findIndex(a => /^-[a-z]*c$/.test(a)) + 1]
+  if (xargs && SHELL.test(tool) && args.some(a => /^-[a-z]*c$/.test(a)) && (script === undefined || script === '{}')) return true
   if (!head) return words.some(w => base(w) === 'sudo') && words.some(w => /^(-[A-Za-z]*[si]|--(shell|login))$/.test(w))
   if (tool === 'su') return !args.includes('-c')
   if (SHELL.test(tool)) return !args.some(a => /^-[a-z]*c$/.test(a))
@@ -426,7 +430,7 @@ function unwrap(words: string[]): { words: string[]; xargs: boolean; argsFile?: 
   while (w.length) {
     const tool = base(w[0] ?? '')
     if (/^[A-Za-z_]\w*\+?=/.test(w[0] ?? '') || /^(then|do|else|elif|if|while|until|!|\{)$/.test(tool)) w.shift()
-    else if (/^(sudo|doas|runuser|busybox|nohup|time|command|exec|nice|xargs|timeout|stdbuf|setsid)$/.test(tool) && w.length > 1) {
+    else if (/^(sudo|doas|runuser|busybox|nohup|time|command|exec|nice|xargs|timeout|stdbuf|setsid)$/.test(tool) && w.length > 1 && !(tool === 'runuser' && w.includes('-c'))) {
       xargs = xargs || tool === 'xargs'
       w.shift()
       while (w[0]?.startsWith('-')) {
@@ -449,6 +453,36 @@ function unwrap(words: string[]): { words: string[]; xargs: boolean; argsFile?: 
   return { words: w, xargs: xargs || base(w[0] ?? '') === 'xargs', argsFile }
 }
 
+/** What `echo` or `printf` writes, read as a script for the shell it is piped into. */
+function written(tool: string, args: string[]): string {
+  let text = ''
+  if (tool === 'echo') {
+    let i = 0
+    while (/^-[neE]+$/.test(args[i] ?? '')) i++
+    text = args.slice(i).join(' ')
+  } else {
+    const rest = args[0] === '--' ? args.slice(1) : [...args]
+    const format = rest.shift() ?? ''
+    const slot = /%[-+ #0-9.*]*[sbq]/g
+    do text += format.replace(slot, () => rest.shift() ?? '')
+    while (rest.length && format.search(slot) >= 0)
+    if (rest.length) text += ` ${rest.join(' ')}`
+  }
+  return text.replace(/\\n/g, '\n').replace(/\\t/g, ' ')
+}
+
+/** Text reaching a shell through a group or a substitution, where no single pipe shows it. */
+const SHELL_TAKES_GROUP = /[)}]\s*\|&?\s*(sudo\s+)?((ba|z|da)?sh|ssh)\b|\|&?\s*[({]\s*(sudo\s+)?(ba|z|da)?sh\b|(^|[;&|]\s*)(sudo\s+)?((ba|z|da)?sh|source|\.)\s+(<\s*)?<\(|\beval\s+"?\$\(/
+
+/** `sh -c 'cat $0' FILE`: puts the arguments after the script where the script names them. */
+function withArgs(pipelines: Cmd[][], args: string[]): Cmd[][] {
+  const fill = (w: string) => /\s/.test(w) ? w : w.replace(/\$(?:\{([0-9@*])\}|([0-9@*]))/g, (all, a, b) => {
+    const n = a ?? b
+    return (n === '@' || n === '*' ? args.slice(1).join(' ') : args[Number(n)]) || all
+  })
+  return pipelines.map(p => p.map(c => ({ words: c.words.map(fill), inputs: c.inputs.map(fill), outputs: c.outputs })))
+}
+
 /** The command a tool runs somewhere else: over ssh, in a shell string or inside a container. */
 function nested(words: string[]): Cmd[][] | undefined {
   const [head = '', ...args] = words
@@ -462,9 +496,43 @@ function nested(words: string[]): Cmd[][] | undefined {
     const remote = args.slice(args[from] === '--' ? from + 1 : from)
     return remote.length ? shellParse(remote.join(' ')) : undefined
   }
-  if (SHELL.test(tool) || tool === 'su') {
+  if (SHELL.test(tool) || tool === 'su' || tool === 'runuser') {
     const i = args.findIndex(a => /^-[a-z]*c$/.test(a))
-    return i >= 0 ? shellParse(args[args[i + 1] === '--' ? i + 2 : i + 1] ?? '') : undefined
+    if (i < 0) return undefined
+    const at = args[i + 1] === '--' ? i + 2 : i + 1
+    return withArgs(shellParse(args[at] ?? ''), args.slice(at + 1))
+  }
+  if (tool === 'script') {
+    const i = args.findIndex(a => /^(-[A-Za-z]*c|--command)$/.test(a))
+    const text = i >= 0 ? args[i + 1] : args.find(a => a.startsWith('--command='))?.slice(10)
+    if (text !== undefined) return shellParse(text)
+    // macOS and BSD: `script [-q] FILE command args`.
+    const rest = args.filter(a => !a.startsWith('-')).slice(1)
+    return rest.length ? [[{ words: rest, inputs: [], outputs: [] }]] : undefined
+  }
+  if (tool === 'tmux' || tool === 'watch' || tool === 'screen') {
+    let i = 0
+    const skip = (valued: RegExp) => { while (args[i]?.startsWith('-')) i += valued.test(args[i] ?? '') ? 2 : 1 }
+    if (tool === 'tmux') {
+      skip(/^-[cfLST]$/)
+      const sub = args[i++] ?? ''
+      if (!/^(new|new-session|neww|new-window|splitw|split-window|send|send-keys|respawn-pane|respawn-window|run|run-shell)$/.test(sub)) return undefined
+      skip(/^-[cefFlnstxy]$/)
+    } else skip(tool === 'watch' ? /^-n$/ : /^-[ST]$/)
+    const rest = args.slice(i)
+    if (!rest.length) return undefined
+    // A quoted string (also the keys of `send-keys` and `screen -X stuff`) is a command line; bare words are a command.
+    return [...rest.filter(a => /\s/.test(a)).flatMap(a => shellParse(a)), [{ words: rest, inputs: [], outputs: [] }]]
+  }
+  if (tool === 'trap') return shellParse(args.find(a => !a.startsWith('-')) ?? '')
+  if (tool === 'flock' || tool === 'fish') {
+    const i = args.findIndex(a => /^(-c|--command)$/.test(a))
+    if (i >= 0) return shellParse(args[i + 1] ?? '')
+  }
+  if (tool === 'find') {
+    const i = args.findIndex(a => /^-(exec|execdir)$/.test(a))
+    const end = args.findIndex((a, j) => j > i && (a === ';' || a === '+'))
+    return i < 0 ? undefined : [[{ words: args.slice(i + 1, end < 0 ? undefined : end), inputs: [], outputs: [] }]]
   }
   if (tool === 'eval') return shellParse(args.join(' '))
   const argv = (from: number): Cmd[][] | undefined => (from > 0 && args.length > from ? [[{ words: args.slice(from), inputs: [], outputs: [] }]] : undefined)
@@ -586,6 +654,15 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
         const hit = findLeak(inner, [{ words: [], inputs: [], outputs: cmd.outputs }, ...after], depth + 1)
         if (hit) return hit
       }
+      // `echo "cat .env" | bash`: the text is a script for the shell later in the pipe.
+      if (depth < 4 && (tool === 'echo' || tool === 'printf')) {
+        const k = pipe.findIndex((c, j) => j > i && feedsShell(c.words))
+        if (k > i) {
+          const shell = pipe[k] as Cmd
+          const hit = findLeak(shellParse(written(tool, words.slice(1))), [{ words: [], inputs: [], outputs: shell.outputs }, ...pipe.slice(k + 1), ...tail], depth + 1)
+          if (hit) return hit
+        }
+      }
       const input = cmd.inputs.find(isSecretFile)
       if (input && NETWORK.has(tool)) return { kind: 'send', file: input }
       const upload = uploaded(words)
@@ -648,11 +725,20 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
 export function printsSecret(rawCmd: string): string | undefined {
   if (/OLIVIAOS_PRINT_SECRET=1/.test(commandPart(rawCmd))) return undefined
   // Not commandPart here: `--body "$(cat .env)"` looks like a message and still runs.
-  const found = findLeak(shellParse(rawCmd), [])
+  const parsed = shellParse(rawCmd)
+  let found = findLeak(parsed, [])
+  // `(echo "cat .env") | bash`, `bash <(echo "cat .env")`: every echo and printf may be the script.
+  if (!found && SHELL_TAKES_GROUP.test(commandPart(rawCmd))) {
+    for (const { words } of parsed.flat()) {
+      const [head = '', ...args] = unwrap(words.filter(w => w !== '{')).words
+      if (/^(echo|printf)$/.test(base(head))) found ??= findLeak(shellParse(written(base(head), args)), [])
+    }
+  }
   if (!found) return undefined
   const how = 'Use `.env.example` for the key names, or the infra map (infra_get) for which secret lives where. Print names, sizes or hashes, never values: `cut -d= -f1 .env`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`, `docker inspect --format ...`. To compare two secrets, compare their hashes. A backup copy goes under ~/.oliviaos/backups/ or /root/oliviaos-backups/. To copy into another folder keep the file name and end the target with `/`. If the step truly needs the value, log why with ~/.oliviaos/scripts/log, then rerun with `OLIVIAOS_PRINT_SECRET=1` in the command; a secret that was printed or sent elsewhere must then be rotated.'
   if (found.kind === 'env') return `SECRET: this prints environment or container settings, which hold passwords and tokens, into the transcript. ${how}`
-  const name = found.file.slice(-60)
+  // Redact before cutting: a cut can drop the `password=` that marks a value.
+  const name = redact(found.file).slice(-60)
   if (found.kind === 'send') return `SECRET: this sends \`${name}\` over the network. ${how}`
   return `SECRET: this prints or copies the content of \`${name}\` to a place where it is not kept secret (the transcript stays for good). ${how}`
 }
@@ -1051,7 +1137,7 @@ async function refuse($: EngineInterface, why: string, what: string) {
     what: w,
     cls: 'blocked',
     revert: 'nothing ran',
-    summary: `oliviaos-guard blocked this (secrets redacted). Nothing ran.\n\nWhat: ${w}\n\nWhy: ${why}`,
+    summary: `oliviaos-guard blocked this (secrets redacted). Nothing ran.\n\nWhat: ${w}\n\nWhy: ${redact(why)}`,
   })
   await refresh($)
   $.ui.toast(`OliviaOS guard blocked: ${w.slice(0, 80)}`)
