@@ -13,7 +13,8 @@ the OliviaOS connector's `rules_get` and are in your system prompt.
 
 - **Secrets (refused or masked):** a Bash command that prints a secret file or the
   environment, sends either to a network tool, or copies a secret file to a name that no
-  longer marks it as secret, and the Read tool on such a file, are refused: use
+  longer marks it as secret, a caveman block pointed at one (`caveman-blocks run <block>
+  --path .env`, `.blocks/*.py`), and the Read tool on such a file, are refused: use
   `.env.example`, the infra map, or names, sizes and hashes
   (`cut -d= -f1 FILE`, `wc -c FILE`, `shasum -a 256 FILE`, `ssh-keygen -lf KEY`,
   `docker inspect --format ...`). Back up to `~/.oliviaos/backups/` or `/root/oliviaos-backups/`.
