@@ -402,6 +402,32 @@ function fileOperands(tool: string, args: string[]): string[] {
   return programFirst && !given ? operands.slice(1) : operands
 }
 
+/** A caveman block: any script in `.blocks/`, or one of the two stock blocks that print file content, run from inside it. */
+const BLOCK_SCRIPT = /(^|\/)(\.blocks\/[^/]+|json-peek|replace-in-file)\.py$/
+const RUNS_SCRIPT = /^(python[\d.]*|pypy[\d.]*|uv|poetry|pipenv)$/
+
+/**
+ * The arguments that may be files when this runs a caveman block (`caveman-blocks run NAME ...` or its script),
+ * or undefined when it does not. Blocks print samples or diff lines of the file they are given. Every argument
+ * counts, because argparse also takes `--pat` for `--path`; only the texts of replace-in-file are left out.
+ */
+function blockReads(words: string[]): string[] | undefined {
+  const at = base(words[0] ?? '') === 'caveman-blocks' ? (words[1] === 'run' ? 2 : -1)
+    : BLOCK_SCRIPT.test(words[0] ?? '') ? 0
+    : RUNS_SCRIPT.test(base(words[0] ?? '')) ? words.findIndex(w => BLOCK_SCRIPT.test(w)) : -1
+  if (at < 0) return undefined
+  const replaces = /^replace-in-file(\.py)?$/.test(base(words[at] ?? ''))
+  const files: string[] = []
+  for (let i = at + 1; i < words.length; i++) {
+    const [, flag, value] = /^(--?[A-Za-z][\w-]*)(?:=([\s\S]*))?$/.exec(words[i] ?? '') ?? []
+    if (replaces && flag && /^--(o|ol|old|n|ne|new)$/.test(flag)) {
+      if (value === undefined) i++
+    } else if (!flag) files.push(words[i] ?? '')
+    else if (value !== undefined) files.push(value)
+  }
+  return files
+}
+
 /** Files made of KEY=value lines. In a key or netrc file a line without `=` would print whole. */
 const KEY_VALUE_FILE = /\.env(rc)?([.*?][\w-]*)*~?$|[\w.-]\.env$|\.aws\/credentials$|\.npmrc$/i
 
@@ -581,7 +607,7 @@ function wrapped(words: string[]): Cmd[][] | undefined {
   if (!runs && !WRAPPERS.test(tool)) return undefined
   const dashes = args.indexOf('--')
   if (dashes >= 0) return from(dashes + 1)
-  const i = args.findIndex(a => SHELL.test(base(a)) || base(a) === 'ssh' || PRINTERS.has(base(a)))
+  const i = args.findIndex(a => SHELL.test(base(a)) || base(a) === 'ssh' || PRINTERS.has(base(a)) || base(a) === 'caveman-blocks' || BLOCK_SCRIPT.test(a))
   return i >= 0 ? from(i) : undefined
 }
 
@@ -609,7 +635,8 @@ function dumpsEnv(words: string[]): boolean {
 /** How many commands inside commands are read before the rule gives up and refuses. */
 const MAX_DEPTH = 12
 
-type Found = { kind: 'deep' } | { kind: 'env' } | { kind: 'file'; file: string } | { kind: 'send'; file: string }
+/** `oneLine`: the output is one line of JSON, so cutting it at `=` does not leave only names. */
+type Found = { kind: 'deep' } | { kind: 'env' } | { kind: 'file'; file: string; oneLine?: boolean } | { kind: 'send'; file: string }
 
 /** The secret file a network tool is told to upload, if any. */
 function uploaded(words: string[]): string | undefined {
@@ -666,7 +693,7 @@ function leak(source: Cmd, after: Cmd[], what: Found): Found | undefined {
     const stage = stages[i] as Cmd
     const words = unwrap(stage.words).words
     if (i > 0 && words.length) {
-      if (namesOnly(words, what.kind === 'file' ? [what.file] : [])) return undefined
+      if (namesOnly(words, what.kind === 'file' ? [what.oneLine ? '' : what.file] : [])) return undefined
       if (NETWORK.has(base(words[0] ?? ''))) return { kind: 'send', file: what.kind === 'file' ? what.file : 'the environment' }
     }
     // A secret file's text may only land where it is still treated as a secret.
@@ -740,17 +767,18 @@ function findLeak(pipelines: Cmd[][], tail: Cmd[], depth = 0): Found | undefined
       const git = tool === 'git' ? gitPrints(words.slice(1)) : []
       // `xargs echo < FILE` prints the file's words.
       const echoes = xargs && /^(echo|printf|xargs)?$/.test(tool)
-      if (!(git.length || echoes || PRINTERS.has(tool) || words.length === 0)) continue
+      const block = blockReads(words)
+      if (!(git.length || block || echoes || PRINTERS.has(tool) || words.length === 0)) continue
       // `... | xargs cat` gets its file names from the pipe.
       const names = xargs ? pipe.slice(0, i).flatMap(c => c.words) : []
-      const read = git.length ? git : echoes ? [] : fileOperands(tool, words.slice(1))
+      const read = git.length ? git : block ? block : echoes ? [] : fileOperands(tool, words.slice(1))
       const files = [...read, ...cmd.inputs, ...(echoes ? [] : names), ...(argsFile ? [argsFile] : [])]
       const env = files.find(f => ENV_FILE.test(f))
       const file = env ?? files.find(isSecretFile)
       if (!file || namesOnly(words, env ? [] : files.filter(isSecretFile))) continue
       // `sort -o FILE` writes there instead of to the screen.
       const into = tool === 'sort' ? parseArgs(tool, words.slice(1)).values.o : undefined
-      const hit = leak(into ? { ...cmd, outputs: [into] } : cmd, after, env ? { kind: 'env' } : { kind: 'file', file })
+      const hit = leak(into ? { ...cmd, outputs: [into] } : cmd, after, env ? { kind: 'env' } : { kind: 'file', file, oneLine: Boolean(block) })
       if (hit) return hit
     }
   }
