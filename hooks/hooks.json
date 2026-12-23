@@ -1,1 +1,49 @@
-{ "modules": ["./register.tsx"] }
+{
+  "modules": [
+    "./register.tsx"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node \"${CLAUDE_PLUGIN_ROOT}/hooks/preferences-hook.mjs\" SessionStart 1 || printf %s '{\"systemMessage\": \"oliviaos-guard: the preferences hook could not run (is node installed?), so Olivia safety lines and preferences are NOT loaded. Say so, and read the top of ~/.oliviaos/preferences.md before you act.\", \"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"oliviaos-guard: the preferences hook could not run (is node installed?), so Olivia safety lines and preferences are NOT loaded. Say so, and read the top of ~/.oliviaos/preferences.md before you act.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node \"${CLAUDE_PLUGIN_ROOT}/hooks/preferences-hook.mjs\" SessionStart 2 || true",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node \"${CLAUDE_PLUGIN_ROOT}/hooks/preferences-hook.mjs\" SessionStart 3 || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node \"${CLAUDE_PLUGIN_ROOT}/hooks/preferences-hook.mjs\" SubagentStart 1 || printf %s '{\"systemMessage\": \"oliviaos-guard: the preferences hook could not run (is node installed?), so Olivia safety lines and preferences are NOT loaded. Say so, and read the top of ~/.oliviaos/preferences.md before you act.\", \"hookSpecificOutput\": {\"hookEventName\": \"SubagentStart\", \"additionalContext\": \"oliviaos-guard: the preferences hook could not run (is node installed?), so Olivia safety lines and preferences are NOT loaded. Say so, and read the top of ~/.oliviaos/preferences.md before you act.\"}}'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node \"${CLAUDE_PLUGIN_ROOT}/hooks/preferences-hook.mjs\" SubagentStart 2 || true",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" node \"${CLAUDE_PLUGIN_ROOT}/hooks/preferences-hook.mjs\" SubagentStart 3 || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
