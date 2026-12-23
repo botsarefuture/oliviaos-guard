@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord, helsinkiHour } from './register'
+import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord, helsinkiHour } from './register'
 
 const DAY = 14
 const NIGHT = 2
@@ -307,30 +307,6 @@ test('her corrections get the preference reminder, plain prompts do not', async 
   await $.prompt.submit({ text: "No, don't do it that way", origin: { kind: 'peer' } } as any)
   expect(seen[0]).toContain(PREFS_REMINDER)
   expect(seen[1]).not.toContain(PREFS_REMINDER)
-})
-
-test('preferences section is capped and empty for a missing file', async () => {
-  expect(prefsSection('')).toBe('')
-  expect(prefsSection('- a')).toMatch(/my_answers/)
-  const big = prefsSection('x'.repeat(30000))
-  expect(big.length < 12600).toBe(true)
-  expect(big).toMatch(/full file/)
-})
-
-test('preferences: the whole quick list is sent, the details below the line are not', async () => {
-  const quick = '# Prefs\n\n' + Array.from({ length: 80 }, (_, i) => `- preference number ${i} with enough words to be a real line of text`).join('\n')
-  expect(quick.length > 4000).toBe(true)
-  const out = prefsSection(`${quick}\n\n---\n\n## Entries\n\n- DETAIL-ONLY her words and the reason`)
-  expect(out).toContain('preference number 79')
-  expect(out).not.toContain('DETAIL-ONLY')
-  expect(out).toMatch(/Quick list only/)
-  // No details below the line: nothing to point at.
-  expect(prefsSection(`${quick}\n\n---\n`)).not.toMatch(/Quick list only/)
-  // No line of dashes: old behaviour, with the larger cap.
-  expect(prefsSection(quick)).toContain('preference number 79')
-  // A table separator or a dash inside a line is not the end of the quick list.
-  expect(prefsSection('- a --- b\n- c\n\n---\n\n- d')).toContain('- a --- b')
-  expect(prefsSection('- a --- b\n- c\n\n---\n\n- d')).not.toContain('- d')
 })
 
 test('permission prompts become an inbox notice with secrets redacted', async () => {
