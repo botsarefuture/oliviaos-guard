@@ -66,8 +66,8 @@ to slip past the check.
   with `IRREVERSIBLE+LIVE:` and saying why.
 - Night: contain only (stop, pause, roll back), put the real decision in
   `report_work` and give it to your team lead.
-- Decisions: do not use `ask_olivia`. A decision goes to your team lead, then up
-  the line; only the Chief of Staff files it for Olivia, in Hub Requests. Urgent
+- Decisions: do not use `ask_olivia`. A decision goes to your team lead, then the
+  Product Lead; only the central Intake Agent files it for Olivia, in Hub Requests. Urgent
   security alerts go to Olivia at once in chat. Silence is never consent.
 
 ## Where to look

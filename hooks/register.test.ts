@@ -294,7 +294,9 @@ test('guard texts do not send agents to ask_olivia', async () => {
   for (const t of [AUTONOMY, NIGHT_TEXT, qv(['Should I restart it?'], false)!, qv(['Should I restart it?'], true)!]) {
     expect(t).toMatch(/[Dd]o not use ask_olivia/)
     expect(t).not.toMatch(/default_action/)
+    expect(t).not.toMatch(/Chief of Staff/i)
   }
+  expect(AUTONOMY).toMatch(/central Intake Agent/)
 })
 
 test('rules text carries brainstorm and preferences', async () => {

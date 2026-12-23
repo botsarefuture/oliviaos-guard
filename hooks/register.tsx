@@ -921,7 +921,7 @@ export const AUTONOMY =
   'production data, auth) with no possible backup is a question for Olivia. "It is risky" is not a reason to ask. ' +
   'Never end with "want me to…?" / "should I…?" for reversible work: just do it. A pending question never idles you: ' +
   'carry on with other work you are already allowed to do. Do not use ask_olivia: a decision goes to your team lead, ' +
-  'then up the line, and only the Chief of Staff files it for Olivia, in Hub Requests. Urgent security alerts go to ' +
+  'then the Product Lead, and only the central Intake Agent files it for Olivia, in Hub Requests. Urgent security alerts go to ' +
   'Olivia at once in chat. Silence is never consent. A permission question in chat must start with ' +
   '"IRREVERSIBLE+LIVE:" and say why no backup or fallback is possible. ' +
   'When a decision matters (real alternatives, a wrong pick is costly or hard to undo: architecture, data model, auth, ' +
