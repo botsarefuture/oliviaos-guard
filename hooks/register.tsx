@@ -1,5 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
+import { ASSIGNMENT, BEARER, BEARER_HEADER, HEX, maskPromptSecrets } from './secrets.mjs'
+
+export { maskPromptSecrets }
 
 // OliviaOS guard: turns ~/.oliviaos/RULES.md from text into hooks.
 // 1. Bash HARD STOPS are denied with the reason and what to do instead.
@@ -845,40 +848,6 @@ export function dumpToWebRoot(rawCmd: string): string | undefined {
   return undefined
 }
 
-const PROMPT_SECRET: Array<[RegExp, string]> = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, 'private key'],
-  [/\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{16,}|sk-[A-Za-z0-9_-]{24,}|AKIA[0-9A-Z]{16}|oos_[A-Za-z0-9]{16,}|hk_[A-Za-z0-9]{16,})\b/g, 'access token'],
-  [/\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/g, 'bot token'],
-  [/\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{8,}\b/g, 'signed token'],
-  [/((?:authorization:\s*)?bearer\s+)[A-Za-z0-9._~+/=-]{20,}/gi, 'bearer token'],
-  [/(:\/\/[^:/@\s]+:)[^@\s/]{4,}(?=@)/g, 'password in a URL'],
-]
-const PROMPT_PASSWORD =
-  /((?:\b(?:the\s+)?(?:root\s+|admin\s+|db\s+|database\s+|wifi\s+|ssh\s+|sudo\s+)?(?:password|passwd|passphrase|pwd|salasana|tunnussana)\b(?:\s+(?:for|to|of)\s+[\w.@-]+)?\s*(?:is|on|=|:)\s*)|(?:\buse\s+(?:the\s+)?password\s+))(["'`]?)(?!\[|<|\*{3}|not\b|ei\b|the\b|in\b|still\b|on\b|same\b|wrong\b|changed\b|exposed\b|leaked\b|required\b|needed\b|missing\b|empty\b|unknown\b|set\b|stored\b|vaihdettu\b|sama\b)([^\s"'`]{6,})\2/gi
-
-/**
- * Masks secret-looking values in a prompt before it reaches the model, and says how many.
- * A typed secret stays in the transcript file for good. Conservative on purpose: known token shapes, key blocks and "password is X".
- */
-export function maskPromptSecrets(text: string): { text: string; kinds: string[] } {
-  const kinds: string[] = []
-  let out = text
-  for (const [re, kind] of PROMPT_SECRET) {
-    out = out.replace(re, (m, pre) => {
-      kinds.push(kind)
-      return `${typeof pre === 'string' && m.startsWith(pre) && kind !== 'access token' ? pre : ''}[SECRET REMOVED BY GUARD: ${kind}]`
-    })
-  }
-  out = out.replace(PROMPT_PASSWORD, (m, pre, quote, value) => {
-    // A plain word after "password is" is usually talk about the password, not the password.
-    const looksLikeOne = Boolean(quote) || /\d/.test(value) || /[^A-Za-z0-9åäöÅÄÖ.,]/.test(value) || /[a-zåäö][A-ZÅÄÖ]/.test(value)
-    if (!looksLikeOne) return m
-    kinds.push('password')
-    return `${pre}[SECRET REMOVED BY GUARD: password]`
-  })
-  return { text: out, kinds }
-}
-
 export const SECRET_PROMPT_NOTE =
   'OliviaOS guard: this prompt held what looked like a secret, and the guard removed it before you saw it. Do not ask her to send it again. Tell her in one line: it is now in the transcript on disk, so it must be changed; and where a secret goes instead (the password manager, or `scripts/set-secret.sh`, or she types it on the server herself). Then carry on with the rest of the request.'
 
@@ -897,14 +866,14 @@ export function isStateChange(cmd: string): boolean {
 /** Strips secrets before anything reaches the log. */
 export function redact(s: string): string {
   return s
-    .replace(/(authorization:\s*bearer\s+)\S+/gi, '$1[REDACTED]')
-    .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
-    .replace(/\b([A-Z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|APIKEY|API_KEY|AUTH)[A-Z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi, '$1=[REDACTED]')
+    .replace(BEARER_HEADER, '$1[REDACTED]')
+    .replace(BEARER, '$1[REDACTED]')
+    .replace(ASSIGNMENT, '$1=[REDACTED]')
     .replace(/([?&](token|key|secret|password|pass|auth|sig)=)[^&\s'"]+/gi, '$1[REDACTED]')
     .replace(/(-p|--password[= ])\S+/g, '$1[REDACTED]')
     .replace(/\b(ghp|gho|ghs|github_pat|sk|xox[abp]|glpat|cf)[-_][A-Za-z0-9_-]{10,}\b/g, '[REDACTED]')
     .replace(/:\/\/([^:/@\s]+):[^@\s]+@/g, '://$1:[REDACTED]@')
-    .replace(/\b[a-f0-9]{32,}\b/gi, '[REDACTED-HEX]')
+    .replace(HEX, '[REDACTED-HEX]')
     .replace(/[A-Za-z0-9+_-]{32,}={0,2}/g, t => (/[0-9]/.test(t) && /[A-Z]/.test(t) && /[a-z]/.test(t) ? '[REDACTED-KEY]' : t))
 }
 

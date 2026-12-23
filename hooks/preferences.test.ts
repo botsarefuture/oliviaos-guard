@@ -3,7 +3,7 @@ import { buildParts, hookOutput, HOOK_CAP, MAX_PARTS } from './preferences.mjs'
 
 const SAFETY = 'Safety\n- safe one\n- safe two'
 const list = (n: number) => Array.from({ length: n }, (_, i) => `- preference number ${i} with enough words to be a real line of text`).join('\n')
-const file = (n: number) => `# Prefs\n\n## Quick list\n\n${SAFETY}\n\nWork\n${list(n)}\n\n---\n\n## Entries\n\n- DETAIL-ONLY her words`
+const file = (n: number) => `# Prefs\n\n## Quick list\n\n${SAFETY}\n\nWork\n${list(n)}\n\n<!-- end of quick list -->\n\n---\n\n## Entries\n\n- DETAIL-ONLY her words`
 const count = (s: string, x: string) => s.split(x).length - 1
 
 test('preferences: a short quick list is one part, Safety first, details left out', async () => {
@@ -16,7 +16,7 @@ test('preferences: a short quick list is one part, Safety first, details left ou
   expect(parts[0]).not.toContain('DETAIL-ONLY')
   expect(parts[0]!.indexOf('Safety\n- safe one') < parts[0]!.indexOf('## Quick list')).toBe(true)
   // A dash inside a line does not end the list.
-  expect(buildParts('Safety\n- a --- b\n- c\n\n---\n\n- d').parts[0]).toContain('- c')
+  expect(buildParts('Safety\n- a --- b\n- c\n\n<!-- end of quick list -->\n\n- d').parts[0]).toContain('- c')
 })
 
 test('preferences: a long quick list is split at line ends, each part under the cap, every line once', async () => {
@@ -32,7 +32,7 @@ test('preferences: a long quick list is split at line ends, each part under the 
 })
 
 test('preferences: Safety opens part 1 even when it stands low in the list', async () => {
-  const { parts } = buildParts(`# Prefs\n${list(240)}\n\n## Safety\n\n- low but first\n\n---\n`)
+  const { parts } = buildParts(`# Prefs\n${list(240)}\n\n## Safety\n\n- low but first\n\n<!-- end of quick list -->\n`)
   expect(parts[0]).toContain('- low but first')
 })
 
@@ -48,21 +48,21 @@ test('preferences: nothing is left out silently', async () => {
   const left = Number(/(\d+) line\(s\) are left out/.exec(long.parts[0]!)?.[1])
   expect(left).toBe(1000 - count(long.parts.join('\n'), 'preference number'))
   // One line longer than a part cannot be split at a line end, so it is reported too.
-  expect(buildParts(`${SAFETY}\n- ${'x'.repeat(12_000)}\n\n---\n`).warning).toMatch(/1 line\(s\) are left out/)
-  expect(buildParts('# Prefs\n\nWork\n- a\n\n---\n').parts[0]).toMatch(/no "Safety" block/)
+  expect(buildParts(`${SAFETY}\n- ${'x'.repeat(12_000)}\n\n<!-- end of quick list -->\n`).warning).toMatch(/1 line\(s\) are left out/)
+  expect(buildParts('# Prefs\n\nWork\n- a\n\n<!-- end of quick list -->\n').parts[0]).toMatch(/no "Safety" block/)
   // No end line: the detailed entries cannot be told apart, so only Safety goes out.
   const open = buildParts(`${SAFETY}\n\n## Entries\n\n- DETAIL-ONLY her words`)
   expect(open.parts[0]).toContain('- safe two')
-  expect(open.parts[0]).toMatch(/no line of dashes/)
+  expect(open.parts[0]).toMatch(/no <!-- end of quick list --> marker/)
   expect(open.parts[0]).not.toContain('DETAIL-ONLY')
 })
 
 test('preferences: a secret value in the list is masked', async () => {
   const tok = `ghp_${'a1B2'.repeat(8)}`
-  const out = buildParts(`${SAFETY}\n- token ${tok}\n- db://user:hunter22@host\n- password: hunter2222\n\n---\n`).parts[0]!
+  const out = buildParts(`${SAFETY}\n- token ${tok}\n- db://user:hunter22@host\n- password: hunter2222\n\n<!-- end of quick list -->\n`).parts[0]!
   expect(out).not.toContain(tok)
   expect(out).not.toContain('hunter')
-  expect(out).toContain('REDACTED BY GUARD')
+  expect(out).toContain('REMOVED BY GUARD')
 })
 
 test('preferences: hook output is valid for both events, and a part that does not exist prints nothing', async () => {
@@ -83,4 +83,42 @@ test('preferences: prompt.compose does not send them too', async ($, on) => {
   const r: any = await $.prompt.compose({ model: 'claude-opus-5-6', promptModel: 'claude-opus-5-6', surfaces: [], tools: [], outputStyle: null, traits: [] } as any)
   expect(r.sections.some((s: any) => s.id === 'oliviaos-guard:autonomy')).toBe(true)
   expect(r.sections.some((s: any) => /preferences/.test(s.id))).toBe(false)
+})
+
+const END = '<!-- end of quick list -->'
+
+test('preferences: dashes and blank lines do not cut the list or the Safety block', async () => {
+  const { parts, warning } = buildParts(`Safety\n- one\n---\n- two\n\n- three\n\nWork\n- four\n\n---\n\n- five\n\n${END}\n- DETAIL-ONLY`)
+  expect(warning).toBe('')
+  for (const l of ['one', 'two', 'three', 'four', 'five']) expect(parts[0]).toContain(`- ${l}`)
+  expect(parts[0]).not.toContain('DETAIL-ONLY')
+  // With no marker the whole Safety block still goes out, blank line and all.
+  const open = buildParts('Safety\n- one\n\n- two\n\nWork\n- DETAIL-ONLY')
+  expect(open.parts[0]).toContain('- two')
+  expect(open.parts[0]).not.toContain('DETAIL-ONLY')
+})
+
+test('preferences: a safety line outside part 1 is named as one', async () => {
+  expect(buildParts(`Safety\n- ${'x'.repeat(12_000)}\n- short\n\n${END}\n`).warning).toMatch(/1 SAFETY line\(s\)/)
+  const many = Array.from({ length: 200 }, (_, i) => `- safety rule ${i} with enough words to be a real line`).join('\n')
+  expect(buildParts(`Safety\n${many}\n\n${END}\n`).warning).toMatch(/SAFETY line\(s\) are NOT in part 1/)
+})
+
+test('preferences: part 1 says how many parts there are', async () => {
+  const { parts } = buildParts(file(240))
+  expect(parts[0]).toContain(`comes in ${parts.length} parts`)
+  expect(buildParts(file(3)).parts[0]).not.toContain('comes in')
+  expect(parts.every(p => p.length < HOOK_CAP)).toBe(true)
+})
+
+test('preferences: key bodies, bearer, assignments, key ids, hex and quoted passwords are masked', async () => {
+  const secrets = ['QUJDREVGR0hJSktMTU5PUFFSU1RVVg', 'abcDEF123ghiJKL456mnoPQR', 'sup3rs3cretvalue', 'AKIAABCDEFGHIJKLMNOP', 'ab'.repeat(32), 'correct horse battery']
+  const [body, bearer, env, aws, hex, quoted] = secrets
+  for (const end of ['\n-----END OPENSSH PRIVATE KEY-----', '']) {
+    const text = `Safety\n- a\n- -----BEGIN OPENSSH PRIVATE KEY-----\n${body}${end}\n- Authorization: Bearer ${bearer}\n- DB_PASSWORD=${env}\n- id ${aws}\n- ${hex}\n- password: "${quoted}"\n\n${END}\n`
+    const out = buildParts(text).parts.join('\n')
+    for (const s of secrets) expect(out).not.toContain(s)
+  }
+  // Ordinary prose stays.
+  expect(buildParts(`Safety\n- a step-up-page and sub-project\n\n${END}\n`).parts[0]).toContain('step-up-page and sub-project')
 })

@@ -1,5 +1,5 @@
 // Builds what the SessionStart and SubagentStart command hooks put into context: the quick list of
-// ~/.oliviaos/preferences.md. preferences-hook.mjs is the command; this file has no imports, so the tests can load it.
+// ~/.oliviaos/preferences.md. preferences-hook.mjs is the command; the tests load this file directly.
 //
 // Why a command hook and not `prompt.compose`: on a machine with managed settings Claude Code runs prompt.compose
 // past every mod the organization did not seat, so the section was dropped without a word. Command hooks still run.
@@ -8,26 +8,30 @@
 // Claude Code caps each hook's additionalContext at 10,000 characters and replaces anything longer with a file path
 // and a 2,000-character preview (https://code.claude.com/docs/en/hooks). Each hook is measured on its own, so the list
 // is split at line ends over MAX_PARTS hook entries in hooks.json. The "Safety" block always opens part 1.
-// Nothing is left out silently: every failure is a notice that Claude and the user both see.
+// The quick list ends at one explicit marker line, <!-- end of quick list -->. Failures that this code can see are
+// a notice to Claude and the user. A timeout of the part 1 hook cannot be seen from here.
+
+import { maskPreferences } from './secrets.mjs'
 
 export const HOOK_CAP = 10_000
 export const MAX_PARTS = 3
-/** Characters of list text per part; the rest of the cap is for the heading and a notice. */
-const BODY = 8_800
+/** Characters of list text per part; the rest of the cap is for the heading and the notices. */
+const BODY = 8_500
 const FILE = '~/.oliviaos/preferences.md'
 
-/** A line of only dashes ends the quick list at the top of preferences.md. */
-const QUICK_END = /^-{3,}[ \t]*$/
+const END = /^<!--\s*end of quick list\s*-->[ \t]*$/i
 const SAFETY = /^(#{1,6}\s+)?\**Safety\**:?\**\s*$/i
+const ITEM = /^\s*[-*+]\s/
+const DASHES = /^-{3,}[ \t]*$/
 
-// The quick list should hold no secret. If one slips in, it must not go into every transcript.
-const SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g,
-  /\b(ghp|gho|ghs|github_pat|sk|xox[abp]|glpat|cf)[-_][A-Za-z0-9_-]{10,}/g,
-  /(?<=:\/\/[^:/@\s]+:)[^@\s]+(?=@)/g,
-  /(?<=\b(password|passwd|token|secret|api[ _-]?key)\s*[=:]\s*)(?=\S*\d)\S{8,}/gi,
-]
-const mask = line => SECRETS.reduce((s, re) => s.replace(re, '[REDACTED BY GUARD]'), line)
+/** A heading, or a plain group title: after a blank line, not indented, not an item, with items under it. */
+function isTitle(lines, i) {
+  const l = lines[i]
+  if (/^#{1,6}\s/.test(l)) return true
+  if (!l.trim() || /^\s/.test(l) || ITEM.test(l) || DASHES.test(l) || lines[i - 1]?.trim()) return false
+  const next = lines.slice(i + 1).find(x => x.trim())
+  return next !== undefined && ITEM.test(next)
+}
 
 const notice = text => `⚠️ oliviaos-guard: ${text}`
 
@@ -41,35 +45,40 @@ export function buildParts(text) {
     const warning = notice(`${FILE} is ${text === undefined ? 'missing or unreadable' : 'empty'}, so Olivia's safety lines and preferences are NOT loaded in this session. Say so, and read ~/.oliviaos/RULES.md before you act.`)
     return { parts: [warning], warning }
   }
-  const all = text.trim().split(/\r?\n/).map(mask)
-  const end = all.findIndex((l, i) => i > 0 && QUICK_END.test(l))
-  const quick = end > 0 ? all.slice(0, end) : all
+  const all = maskPreferences(text.trim()).split(/\r?\n/)
+  const end = all.findIndex(l => END.test(l))
+  const quick = end >= 0 ? all.slice(0, end) : all
+  while (quick.length && (!quick[quick.length - 1].trim() || DASHES.test(quick[quick.length - 1]))) quick.pop()
   const warnings = []
 
-  // The Safety block runs from its heading to the next blank line that follows its text.
+  // The Safety block runs from its heading to the next title; a blank line does not end it.
   const from = quick.findIndex(l => SAFETY.test(l))
   let safety = []
   let rest = quick
   if (from >= 0) {
     let to = from + 1
-    while (to < quick.length && !quick[to].trim()) to++
-    while (to < quick.length && quick[to].trim()) to++
+    while (to < quick.length && !isTitle(quick, to) && !(end < 0 && DASHES.test(quick[to]))) to++
     safety = quick.slice(from, to)
+    while (safety.length && !safety[safety.length - 1].trim()) safety.pop()
     rest = [...quick.slice(0, from), ...quick.slice(to)]
   }
   if (safety.length < 2) warnings.push(`no "Safety" block found in the quick list of ${FILE}: the safety lines are NOT loaded. Read the top of that file before you act.`)
-  if (end <= 0) {
-    // Without the end line there is no telling the list from the detailed entries, and those must not be sent.
+  if (end < 0) {
+    // Without the marker there is no telling the list from the detailed entries, and those must not be sent.
     rest = []
-    warnings.push(`${FILE} has no line of dashes (---) that ends the quick list, so only the Safety block is loaded. Read the quick list in the file.`)
+    warnings.push(`${FILE} has no <!-- end of quick list --> marker, so nothing below the Safety block is loaded. Read the quick list in the file, and add the marker.`)
   }
 
   const bodies = ['']
   let dropped = 0
   let full = false
-  for (const line of [...safety, '', ...rest]) {
+  let safetyOutside = 0
+  const lines = [...safety, '', ...rest]
+  for (const [n, line] of lines.entries()) {
+    const isSafety = n < safety.length && line.trim() !== ''
     if (full || line.length > BODY) {
       if (line.trim()) dropped++
+      if (isSafety) safetyOutside++
       continue
     }
     const last = bodies[bodies.length - 1]
@@ -79,7 +88,9 @@ export function buildParts(text) {
       full = true
       if (line.trim()) dropped++
     }
+    if (isSafety && (bodies.length > 1 || full)) safetyOutside++
   }
+  if (safetyOutside) warnings.unshift(`${safetyOutside} SAFETY line(s) are NOT in part 1 and may not be loaded at all. Read the Safety block at the top of ${FILE} before you act, and shorten it.`)
   if (dropped) warnings.push(`the quick list is too long for the hook output limit: ${dropped} line(s) are left out. Read the quick list in ${FILE}, and shorten it.`)
 
   const warning = warnings.map(notice).join('\n')
@@ -87,7 +98,7 @@ export function buildParts(text) {
     const head = `# Olivia's preferences, part ${i + 1} of ${bodies.length} (quick list of ${FILE}, loaded by oliviaos-guard)`
     const intro = i === 0
       ? '\n\nAct on these and say so in one line; do not ask again. Her explicit answers (my_answers) and current instructions win over anything here. ' +
-        `Her words, the reason and how to apply each one are in the full file: read it before work a line here touches.${warning ? `\n\n${warning}` : ''}`
+        `Her words, the reason and how to apply each one are in the full file: read it before work a line here touches.${bodies.length > 1 ? ` This list comes in ${bodies.length} parts; if you do not have all ${bodies.length}, read the quick list in the file before you act.` : ''}${warning ? `\n\n${warning}` : ''}`
       : ''
     return `${head}${intro}\n\n${body.trim()}`.trim()
   })
