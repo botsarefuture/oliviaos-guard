@@ -64,8 +64,11 @@ to slip past the check.
 - Permission question: decide reversible work yourself and report after. Ask only
   when it is irreversible + Live with no backup possible, starting the question
   with `IRREVERSIBLE+LIVE:` and saying why.
-- Night: contain only (stop, pause, roll back) and put the real decision in
-  `report_work` and a non-blocking `ask_olivia` with your `default_action`.
+- Night: contain only (stop, pause, roll back), put the real decision in
+  `report_work` and give it to your team lead.
+- Decisions: do not use `ask_olivia`. A decision goes to your team lead, then the
+  Product Lead; only the central Intake Agent files it for Olivia, in Hub Requests. Urgent
+  security alerts go to Olivia at once in chat. Silence is never consent.
 
 ## Where to look
 

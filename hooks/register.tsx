@@ -920,8 +920,10 @@ export const AUTONOMY =
   '(backup to ~/.oliviaos/backups, snapshot, second way in), then do it. Only irreversible + Live (real people, money, ' +
   'production data, auth) with no possible backup is a question for Olivia. "It is risky" is not a reason to ask. ' +
   'Never end with "want me to…?" / "should I…?" for reversible work: just do it. A pending question never idles you: ' +
-  'use ask_olivia with a default_action and carry on. To ask anyway, start the question with "IRREVERSIBLE+LIVE:" ' +
-  'and say why no backup or fallback is possible. ' +
+  'carry on with other work you are already allowed to do. Do not use ask_olivia: a decision goes to your team lead, ' +
+  'then the Product Lead, and only the central Intake Agent files it for Olivia, in Hub Requests. Urgent security alerts go to ' +
+  'Olivia at once in chat. Silence is never consent. A permission question in chat must start with ' +
+  '"IRREVERSIBLE+LIVE:" and say why no backup or fallback is possible. ' +
   'When a decision matters (real alternatives, a wrong pick is costly or hard to undo: architecture, data model, auth, ' +
   'an irreversible step, changing her plan), consult a stronger model first: the advisor tool if present, else an ' +
   'Agent with model "opus" and a short brief (decision, options, constraints). Not for trivial choices. Then decide ' +
@@ -935,8 +937,8 @@ export const NIGHT =
   '(tired = yes to everything = no real check). AskUserQuestion, PushNotification and blocking ask_olivia are ' +
   'refused until 08:00. Decide everything yourself by the OliviaOS Rule. For irreversible + Live work do only ' +
   'immediate reversible containment (stop, pause, roll back) and hold the real decision for the ~10:00 report: ' +
-  'put it in report_work and a non-blocking ask_olivia with your default_action. Rather the site down overnight ' +
-  'than Olivia woken.'
+  'put it in report_work and give it to your team lead. Do not use ask_olivia. Silence is never consent. Rather the ' +
+  'site down overnight than Olivia woken.'
 
 const ASKS_PERMISSION =
   /\b(should i|shall i|want me to|ok to|okay to|can i go ahead|go ahead and|ok if i|is it ok|mind if i|would you like me to|do you want me to|shall we|should we)\b/i
@@ -969,9 +971,9 @@ export function questionVerdict(texts: string[], night: boolean, awake = false):
   const asks = ASKS_PERMISSION.test(all) || LABEL.test(all)
   // At night a factual question while Olivia is chatting wakes nobody; approvals still wait (tired = yes).
   if (night && !(awake && !asks))
-    return 'NIGHT GUARD: Olivia is asleep (23:00–08:00 Helsinki). Do not ask her. Decide yourself by the OliviaOS Rule: reversible → do it; irreversible + Live → only containment (stop, pause, roll back) and hold it for the ~10:00 report via report_work and a non-blocking ask_olivia with a default_action.'
+    return 'NIGHT GUARD: Olivia is asleep (23:00–08:00 Helsinki). Do not ask her. Decide yourself by the OliviaOS Rule: reversible → do it; irreversible + Live → only containment (stop, pause, roll back) and hold it for the ~10:00 report via report_work and your team lead. Do not use ask_olivia.'
   if (!night && ASKS_PERMISSION.test(all) && !LABEL.test(all))
-    return 'AUTONOMY: this asks Olivia for permission. Under the OliviaOS Rule you decide reversible work yourself: do it and report after. If it truly is irreversible + Live with no backup or fallback possible, ask again with the question starting "IRREVERSIBLE+LIVE:" and why no backup is possible. Otherwise use ask_olivia with a default_action and carry on.'
+    return 'AUTONOMY: this asks Olivia for permission. Under the OliviaOS Rule you decide reversible work yourself: do it and report after. If it truly is irreversible + Live with no backup or fallback possible, ask again with the question starting "IRREVERSIBLE+LIVE:" and why no backup is possible. Do not use ask_olivia: take a decision to your team lead and carry on with other work you are already allowed to do.'
   return undefined
 }
 
@@ -1074,7 +1076,7 @@ const INFRA_GET = /^mcp__.+__infra_get$/
 // Condensed from the caveman skill (github.com/JuliusBrussee/caveman), so sessions without the skill get it too.
 export const CAVEMAN =
   'OliviaOS voice (enforced by the oliviaos-guard mod): use caveman everywhere you talk: chat replies, status lines ' +
-  'and recaps, report_work and ask_olivia entries, messages to other agents or sessions, subagent and session briefs ' +
+  'and recaps, report_work entries, messages to other agents or sessions, subagent and session briefs ' +
   'and their reports. Answer first, then reason, then next step. No greetings, hedging, filler, recaps or closers. ' +
   'Short words. Articles optional, but never drop not, never, no, only or except. One idea per sentence. Keep code, ' +
   "commands, paths, numbers and quoted errors exact. Use the user's language. Write normal full sentences for: " +
@@ -1476,7 +1478,7 @@ export const register: Register = on => {
     if (typeof e.tool === 'string' && /oliviaos.*__ask_olivia$/.test(e.tool) && e.blocking === true) {
       const why = questionVerdict([String(e.question ?? '')], isNight(helsinkiHour()))
       if (why) {
-        if (!e.default_action) return refuse($, `${why} Re-send ask_olivia with blocking false and a default_action.`, `ask_olivia (blocking): ${e.question ?? ''}`)
+        if (!e.default_action) return refuse($, `${why} Do not re-send it.`, `ask_olivia (blocking): ${e.question ?? ''}`)
         return next({ ...e, blocking: false })
       }
     }
