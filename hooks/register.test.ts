@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord, helsinkiHour } from './register'
+import { caveSwitch, CAVEMAN_REMINDER, isPermissionAsk, boxVerdict, mentionsInfra, hostNames, INFRA_REMINDER, turnSummary, pickTier, withTier, hardStop, isStateChange, redact, withCarry, CARRY, reportArgs, promptNotice, callLine, questionVerdict as qv, isNight, isConsult, looksLikeFeedback, prefsSection, PREFS_REMINDER, AUTONOMY, printsSecret, isSecretFile, dumpToWebRoot, maskPromptSecrets, intakeRecord, helsinkiHour, NIGHT as NIGHT_TEXT } from './register'
 
 const DAY = 14
 const NIGHT = 2
@@ -288,6 +288,13 @@ test('a decision consult gets Opus explicitly, other tiering unchanged', async (
   expect(withTier({ tool: 'Agent', prompt: 'Find the best way in', subagent_type: 'Explore' }).model).toBe('haiku')
   expect(withTier({ tool: 'mcp__ccd_session__start_session', prompt: 'Second opinion on the data model' }).model).toBe('claude-opus-5-5')
   expect(withTier({ tool: 'Agent', prompt: 'Read the logs and summarize errors' }).model).toBe('haiku')
+})
+
+test('guard texts do not send agents to ask_olivia', async () => {
+  for (const t of [AUTONOMY, NIGHT_TEXT, qv(['Should I restart it?'], false)!, qv(['Should I restart it?'], true)!]) {
+    expect(t).toMatch(/[Dd]o not use ask_olivia/)
+    expect(t).not.toMatch(/default_action/)
+  }
 })
 
 test('rules text carries brainstorm and preferences', async () => {
