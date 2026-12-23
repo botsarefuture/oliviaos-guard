@@ -15,8 +15,9 @@ import type { EngineInterface, Register } from 'claude-code'
 // 6. Status line: "OliviaOS · N logged · N sent · M blocked · night".
 // 9. Decisions and preferences: briefs for a decision consult get Opus, the
 //    system prompt says to consult a stronger model on decisions that matter,
-//    ~/.oliviaos/preferences.md goes into every session's system prompt, and a
-//    correction from Olivia gets a reminder to record it. Nudges only.
+//    and a correction from Olivia gets a reminder to record it. Nudges only.
+//    The quick list of ~/.oliviaos/preferences.md reaches sessions and subagents
+//    through the command hooks in hooks.json (preferences.mjs), not through here.
 // 8. Infra map first: a prompt about infrastructure gets a reminder to call
 //    infra_get until the map is loaded, and the log says whether it was loaded
 //    before an infra answer or a server action. Reminder only, never blocks.
@@ -1110,42 +1111,6 @@ const CORRECTION =
 /** True when her prompt looks like a correction or a standing preference. */
 export const looksLikeFeedback = (text: string) => text.length < 4000 && CORRECTION.test(text)
 
-const PREFS_MAX = 12000
-/** A line of only dashes ends the quick list at the top of preferences.md. */
-const QUICK_END = /\n-{3,}[ \t]*\n/
-
-/**
- * The system-prompt section for ~/.oliviaos/preferences.md; '' when the file is missing or empty.
- * The file opens with a quick list (one line per preference) that ends at the first line of dashes. Sessions get
- * the whole quick list and are told where the details are. A file with no such line is cut at PREFS_MAX characters.
- * Before 0.11.2 the cut was at 4000 characters wherever that fell, so most preferences never reached a session.
- */
-export function prefsSection(text: string): string {
-  const t = text.trim()
-  if (!t) return ''
-  const end = QUICK_END.exec(t)
-  let body: string
-  if (end && end.index > 0 && end.index <= PREFS_MAX) {
-    const rest = t.slice(end.index + end[0].length).trim()
-    body = t.slice(0, end.index).trim() +
-      (rest ? '\n\n[Quick list only. Her words, the reason and how to apply each one: read the full file ~/.oliviaos/preferences.md before work a line here touches.]' : '')
-  } else {
-    body = t.length > PREFS_MAX ? `${t.slice(0, PREFS_MAX)}\n\n[…cut; read the full file ~/.oliviaos/preferences.md]` : t
-  }
-  return `# Olivia's preferences (from ~/.oliviaos/preferences.md, loaded by oliviaos-guard)\n\n` +
-    'Act on these and say so in one line; do not ask again. Her explicit answers (my_answers) and current ' +
-    `instructions win over anything here.\n\n${body}`
-}
-
-async function loadPrefs($: EngineInterface): Promise<string> {
-  try {
-    const home = (await $.env.get('HOME')) ?? ''
-    return prefsSection(await $.fs.read(`${home}/.oliviaos/preferences.md`))
-  } catch {
-    return ''
-  }
-}
-
 // ---------- hooks ----------
 
 let cwd = ''
@@ -1499,8 +1464,7 @@ export const register: Register = on => {
     if (!rulesFromMcp && Date.now() - rulesTriedAt > 10_000) void loadRules($).then(t => { if (t) liveRules = t }).catch(() => {})
     const extra = [{ id: 'oliviaos-guard:autonomy', text: AUTONOMY, scope: 'session' as const }]
     if (liveRules) extra.push({ id: 'oliviaos-guard:rules', text: `# OliviaOS rules (live, from the OliviaOS skill's rules_get)\n\n${liveRules}`, scope: 'session' as const })
-    const prefs = await loadPrefs($)
-    if (prefs) extra.push({ id: 'oliviaos-guard:preferences', text: prefs, scope: 'session' as const })
+    // The preferences are not here: preferences.mjs sends them from a command hook. Adding them would send them twice.
     if (await read($, caveman)) extra.push({ id: 'oliviaos-guard:caveman', text: CAVEMAN, scope: 'session' as const })
     if (isNight(helsinkiHour())) extra.push({ id: 'oliviaos-guard:night', text: awakeNow() ? `${NIGHT} Olivia is chatting right now, so a plain factual question is fine; approvals still wait for the morning.` : NIGHT, scope: 'session' as const })
     return { ...r, sections: [...r.sections, ...extra] }
